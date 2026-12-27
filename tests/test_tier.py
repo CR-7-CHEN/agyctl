@@ -113,7 +113,8 @@ class TierTest(unittest.TestCase):
             self._brief(name, "难度：难")
             self.assertEqual(self._pick(name, step)[0], NEON + "-high", (name, step))
         self.assertEqual(self._pick("a", AGY_WORKER_MODE="neon")[0], NEON + "-high")
-        for body, want in (("- 目录：shots/a/", NEON + "-high"), ("- 不需要：没动界面", saver[0])):
+        old_look = "- 样板：不需要：照设置页的样子\n- 目录：shots/a/"
+        for body, want in (("- 目录：shots/a/", NEON + "-high"), (old_look, NEON + "-high"), ("- 不需要：没动界面", saver[0])):
             with open(os.path.join(self.state, "ui.md"), "w", encoding="utf-8") as f:
                 f.write(f"# ui\n难度：普通\n\n## 截图（有界面改动才写）\n{body}\n\n## 文档\n")
             self.assertEqual(self._pick("ui")[0], want)

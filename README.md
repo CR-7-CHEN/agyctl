@@ -233,7 +233,7 @@ Your version, and shortcuts to star the project, report a problem, suggest a fea
 
 The planner and reviewer can also run on `codex` or `claude`, or be handled by the boss. The worker always runs on `agy`.
 
-1. **Brief.** The boss writes down the goal, the scope and the acceptance criteria.
+1. **Brief.** The boss writes down the goal, the scope and the acceptance criteria. For each new page it makes a sample first and shows you the images; the work and the review both follow that sample.
 2. **Work.** The worker codes, tests and commits locally, then goes over its own work once against the criteria and fixes what it finds. `git push` is blocked while it runs.
 3. **Check.** A script lists facts such as uncommitted files, deleted assertions and newly skipped tests.
 4. **Review.** Changes of up to 200 source lines that don't touch the UI, CI, permissions or data get a quick review, with a lighter model when the reviewer is `agy`. Everything else gets a full one.
