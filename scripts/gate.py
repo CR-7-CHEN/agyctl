@@ -1480,9 +1480,6 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
         "who": who, "cmd": cmd_desc, "solo": bool(solo), "light": is_light,
         "est": est_val, "queued_at": time.time(), "why": "queued",
     }
-    my_name, my_path = _create_wait_ticket(hdir, spid, data)
-    run_name = RUN_PREFIX + my_name[len(WAIT_PREFIX):]
-    run_path = os.path.join(hdir, run_name)
 
     stop_box = [0]
     old_handlers = {}
@@ -1497,6 +1494,10 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
         except (ValueError, OSError):
             pass
 
+    # 装好信号处理再登记：反过来的话，中间被停会直接退出，登记留着没人清
+    my_name, my_path = _create_wait_ticket(hdir, spid, data)
+    run_name = RUN_PREFIX + my_name[len(WAIT_PREFIX):]
+    run_path = os.path.join(hdir, run_name)
     promoted = False
     printed_wait = False
     effective_solo = bool(solo) and not is_light
