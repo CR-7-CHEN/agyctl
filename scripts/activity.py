@@ -361,17 +361,31 @@ def _has_open_step(step_list):
     return any("t" in s and "e" not in s and "x" not in s for s in step_list)
 
 
-def has_active_work(r, runs=None, step_list=None, log_file="", agy_pid=None, runs_dir=None):
-    """6 分钟守护用：在排队、等重活、等内存、等限流，有活着的分身，或没结束的步骤、后台任务确有命令进程在跑。"""
+TIMER_SLACK = 60.0  # 闹钟过了点，再给 agy 这么多秒醒过来
+
+
+def _timer_on(step_list, since):
+    """这次 agy 启动后（since）定的闹钟还没到点。它在 agy 里面，没有命令进程，到点会自己把 agy 叫醒；
+    上一次 agy 留下的已经跟着进程没了。日志里那行「waiting for…」每次启动只写一回，不能拿来当条件。"""
+    now = time.time()
+    return any("e" not in s and s.get("timer") and int(since) <= (s.get("t") or 0)
+               and now < s["t"] + s["timer"] + TIMER_SLACK for s in step_list)
+
+
+def has_active_work(r, runs=None, step_list=None, log_file="", agy_pid=None, runs_dir=None, since=None):
+    """6 分钟守护用：在排队、等重活、等内存、等限流，有活着的分身，自己定的闹钟没到点，
+    或没结束的步骤、后台任务确有命令进程在跑。since 是这次 agy 启动的时间，不给就不看闹钟。"""
     if waiting_for(r):
         return True
     if runs and live_workers(r, runs):
         return True
-    if not _has_open_step(steps(r.get("code", "")) if step_list is None else step_list) \
-            and not _waiting_bg(r, log_file, runs_dir):
+    step_list = steps(r.get("code", "")) if step_list is None else step_list
+    if since is not None and _timer_on(step_list, since):
+        return True
+    if not _has_open_step(step_list) and not _waiting_bg(r, log_file, runs_dir):
         return False
     # 步骤没有结束标记不等于在忙：标记会丢，工具也会挂在 agy 里，都以真实的命令进程为准。
-    # 不带命令进程的工具步骤实测最长 3 分钟，够不着守护的 6 分钟。
+    # 除了闹钟，不带命令进程的工具步骤实测最长 3 分钟，够不着守护的 6 分钟。
     return has_bg_descendants(agy_pid if agy_pid is not None else r.get("pid")) is not False
 
 

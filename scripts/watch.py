@@ -391,7 +391,7 @@ def format_stall_label(sec=None):
 def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None, poll_sec=None):
     """运行 agy | stream.py 管道并监控无动静卡死（仅 agy 用，默认 6 分钟；睡眠时间不算）。
 
-    没有命令在跑、不在排队/等重活/等内存/等限流、也不在等仍活着的后台任务且无动静超过 stall_sec，
+    没有命令在跑、不在排队/等重活/等内存/等限流、也不在等仍活着的后台任务或没到点的闹钟，且无动静超过 stall_sec，
     就只停掉 agy 子进程并返回 124，交由外层等网通后续接。"""
     import gate
     if not cmd_argv:
@@ -448,6 +448,7 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
                 pass
 
     try:
+        since = time.time()
         agy_proc = subprocess.Popen(
             cmd_argv,
             stdin=subprocess.DEVNULL,
@@ -519,7 +520,7 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
 
             busy = activity.has_active_work(
                 r_cur, runs=runs_all, step_list=step_list, log_file=log_path,
-                agy_pid=agy_proc.pid, runs_dir=runs_dir,
+                agy_pid=agy_proc.pid, runs_dir=runs_dir, since=since,
             )
             if not busy and gate.quota_state(home=home_dir):
                 # 仅在等待限流期间豁免

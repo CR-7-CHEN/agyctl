@@ -56,6 +56,21 @@ class StreamAndReportTest(unittest.TestCase):
         with open(self.out_md, encoding="utf-8") as f:
             return f.read()
 
+    def test_timer_steps_say_when_they_go_off(self):
+        """闹钟要等多久记进步骤，参数后到也补上；周期的、别的工具同名参数不记。"""
+        def ev(idx, name, params):
+            return {"event": "step_update", "step_update": {"step_index": idx, "step_type": "tool", "state": "ACTIVE", "tool_name": name,
+                                                            "tool_info": {"name": name, "parameters": params}}}
+        self._run_stream([ev(1, "schedule", {"DurationSeconds": 972, "Prompt": "到点再看"}), ev(2, "schedule", None),
+                          ev(2, "schedule", {"DurationSeconds": 60, "Prompt": "再看"}), ev(3, "schedule", {"CronExpression": "* * * * *", "Prompt": "看"}),
+                          ev(4, "run_command", {"DurationSeconds": 5, "CommandLine": "ls"}), {"event": "result", "result": {}}])
+        got = {}
+        with open(os.path.join(self.runs, "a1.steps"), encoding="utf-8") as f:
+            for line in f:
+                s = json.loads(line)
+                got.setdefault(s["i"], {}).update(s)
+        self.assertEqual({i: s.get("timer") for i, s in got.items()}, {"1": 972, "2": 60, "3": None, "4": None})
+
     def test_over_budget_asks_to_wrap_up_once(self):
         """单批用量过了上限：留一次话让它收尾，不强停；同一步重复上报不重复算，没设上限就不管。"""
         state = os.path.join(self.home, "state")

@@ -2219,6 +2219,43 @@ sys.exit(real.returncode)
         self.assertEqual(rc, 3)
         self.assertLess(time.monotonic() - t0, 30)
 
+    def test_guard_waits_for_the_timer_agy_set_itself(self):
+        """agy 自己定的闹钟没到点就不算卡住；过了点没醒、上一次 agy 留下的、没写多久的，都照旧停。"""
+        import unittest.mock as mock
+        runs = os.path.join(self.home, "runs")
+        os.makedirs(runs, exist_ok=True)
+
+        def guard(code, params, stall, left, old=()):
+            with open(os.path.join(runs, code + ".steps"), "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(s) + "\n" for s in old))
+            step = {"event": "step_update", "step_update": {"step_index": 7, "step_type": "tool", "state": "ACTIVE", "tool_name": "schedule",
+                                                            "tool_info": {"name": "schedule", "parameters": params}}}
+            log = os.path.join(self.home, code + ".log")
+            agy = ("import sys, time\n"
+                   + (f"print({json.dumps(step)!r}, flush=True)\n" if params else "")
+                   + "sys.stderr.write('root agent idle; waiting for 1 background task(s) to finish\\n'); sys.stderr.flush()\n"
+                   + f"time.sleep({left})\n")
+            rc = watch.exec_with_guard(os.path.join(self.home, code + ".json"), runs, code, log, [sys.executable, "-c", agy], stall_sec=stall, poll_sec=0.1)
+            with open(log, encoding="utf-8") as f:
+                return rc, "AGY_STALL" in f.read()
+
+        self.assertEqual(guard("a1", {"DurationSeconds": 972, "Prompt": "到点再看"}, 4.0, 9), (0, False), "没到点，没有命令进程也不停")
+        now = int(time.time())
+        left_over = {"i": "3", "t": now - 400, "d": "schedule 到点再看", "timer": 2550}
+        self.assertEqual(guard("a2", None, 1.0, 60, old=[left_over]), (124, True), "上一次 agy 的闹钟已经没了")
+
+        def busy(step, since=now - 1000):
+            with mock.patch.object(watch.activity, "has_bg_descendants", return_value=False):
+                return watch.activity.has_active_work({"code": "a3"}, step_list=[step], agy_pid=1, runs_dir=runs, since=since)
+
+        self.assertTrue(busy(left_over))
+        self.assertFalse(busy(left_over, since=now - 399), "这次 agy 启动之前定的")
+        self.assertTrue(busy({**left_over, "timer": 360}), "过了点先留一分钟")
+        self.assertFalse(busy({**left_over, "timer": 330}), "过了点一分钟还没醒")
+        self.assertFalse(busy({**left_over, "e": now - 300}), "已经响过或取消了")
+        self.assertFalse(busy({"i": "3", "t": now - 400, "d": "schedule 看进度"}), "没写多久的")
+        self.assertFalse(busy({"i": "3", "t": now - 400, "d": "read_file a.py"}), "不是闹钟，真卡住")
+
     def test_stall_guard_recovers_and_does_not_false_trigger(self):
         res_file = os.path.join(self.home, "resident.pids")
         ps_dir = self._make_fake_ps_dir(res_file)

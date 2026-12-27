@@ -273,6 +273,16 @@ def write_mark(su):
     return {"w": 0 if _READ_TOOL_RE.search(name) else 1}
 
 
+def timer_mark(su):
+    """agy 自己定的闹钟（schedule）记下多少秒后响：等它的时候没有命令进程，6 分钟守护靠这个知道不是卡住。"""
+    info = su.get("tool_info") or {}
+    params = info.get("parameters")
+    sec = params.get("DurationSeconds") if isinstance(params, dict) else None
+    if (su.get("tool_name") or info.get("name")) != "schedule" or not isinstance(sec, (int, float)) or sec <= 0:
+        return {}
+    return {"timer": sec}
+
+
 def last_line(output):
     if not isinstance(output, str):
         return ""
@@ -450,12 +460,12 @@ def main(argv=None):
                             subs += 1
                             desc = "[子代理] " + desc
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **marks(su)}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **marks(su), **timer_mark(su)}, ensure_ascii=False))
                         store.started(idx, su)
                     elif desc != started[idx] and started[idx].count(" ") == 0:
                         # 第一次只拿到工具名，参数后到：补上说明
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "d": desc, **marks(su)}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "d": desc, **marks(su), **timer_mark(su)}, ensure_ascii=False))
                         store.started(idx, su)
                 elif state in ("DONE", "ERROR"):
                     dur = su.get("duration_seconds")
