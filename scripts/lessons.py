@@ -20,11 +20,16 @@ _NOTE_RE = re.compile(r"^\s+(?:[-*•]\s*)?\**教训\**\s*[：:]\s*(\S.*)$")
 _ROW_RE = re.compile(r"^[-*•]\s*(\S.*?)(?:（(\d+) 次，最近 (\d{4}-\d\d-\d\d)）)?\s*$")
 
 
-def path_of(root):
+def repo_of(root):
+    """(仓库位置, 项目名)：同一个仓库的几个工作目录得到的一样。"""
     p = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                        capture_output=True, text=True)
     repo = os.path.realpath(p.stdout.strip() or root)
-    name = os.path.basename(os.path.dirname(repo) if os.path.basename(repo) == ".git" else repo)
+    return repo, os.path.basename(os.path.dirname(repo) if os.path.basename(repo) == ".git" else repo)
+
+
+def path_of(root):
+    repo, name = repo_of(root)
     home = os.environ.get("AGY_HOME") or os.path.expanduser("~/.local/state/agy")
     return os.path.join(home, "lessons", f"{name}-{hashlib.sha1(repo.encode()).hexdigest()[:6]}.md")
 

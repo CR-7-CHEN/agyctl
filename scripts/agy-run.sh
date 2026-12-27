@@ -302,6 +302,9 @@ MY_CODES=("$CODE")  # 这次运行先后用过的编号，停掉其中任何一�
 MULTI_FILE="$STATE/.multi-$FIRST_CODE.jsonl"
 (( IS_MULTI )) && : > "$MULTI_FILE"
 
+# 说明、汇报、审核意见和清单另存一份到 AGY_HOME/keep，见 keep.py：每次开跑前、整条链退出时各存一次。存不了只打印一行
+keep_notes() { AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/keep.py" "$STATE" "$ROOT" 2>/dev/null; return 0; }
+
 HELD=""
 QPID=""
 PREV=""
@@ -317,6 +320,8 @@ finish() {
       print -r -- "rc=$code" >> "$RUNS/$CUR_CODE.rec"
     }
   fi
+  local kept=$(keep_notes)
+  [[ -n $kept && -n ${CUR_B:-} ]] && print -r -- "$kept" >> "$STATE/$CUR_B.log"
 }
 trap finish EXIT
 
@@ -444,7 +449,11 @@ run_agy_once() {
   net_exhausted=0
   net_reason=""
   quota_hhmm=""
-  print -r -- "start $(date '+%F %T') code=$run_code model=$MODEL effort=$EFFORT worker_context=${WORKER_CONTEXT:-0} timeout=$TIMEOUT resume=${run_resume:-无}" > "$run_log"
+  # 另存放在 start 前面：判断断网只看 start 以后的，它的报错混不进去
+  {
+    keep_notes
+    print -r -- "start $(date '+%F %T') code=$run_code model=$MODEL effort=$EFFORT worker_context=${WORKER_CONTEXT:-0} timeout=$TIMEOUT resume=${run_resume:-无}"
+  } > "$run_log"
   cd "$ROOT" || return 1
   block_push
   export AGY_CODE=$run_code AGY_GROUP=$GROUP AGY_ROLE=$ROLE AGY_STATE_DIR=$STATE AGY_BATCH=$run_batch AGY_ROOT=$ROOT

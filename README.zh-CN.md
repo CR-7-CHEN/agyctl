@@ -359,6 +359,7 @@ agyctl set easy-model gemini-4-neon-medium
 | 仓库里的 `.agy/` | 任务说明、汇报、日志和审核结论。它自带忽略规则，不会进提交。如果 `notes/` 本来就被 git 忽略，则改用 `notes/agy/`。 |
 | `~/.local/state/agy/` | 设置、会话记录和分身的工作目录 |
 | `~/.local/state/agy/runs/` | 每次运行的记录，包括每一步和它的输出。步骤内容只有你这个账号能读，任务结束 7 天后删掉。 |
+| `~/.local/state/agy/keep/` | 任务说明、汇报、审核结论和清单的另存，工作目录被删也找得回。只有你这个账号能读，不会自动删。 |
 
 ## 安全
 

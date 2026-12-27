@@ -876,6 +876,72 @@ class FlowTest(unittest.TestCase):
         self.assertIn("还剩：g-5", r2.stdout)
         self.assertIn("连着 3 批总进度没往前", r2.stdout)
 
+    def _kept(self):
+        out = {}
+        for path in glob.glob(os.path.join(self.home, "keep", "*", "*")):
+            with open(path, encoding="utf-8") as f:
+                out[os.path.basename(path)] = f.read()
+        return out
+
+    def test_notes_survive_when_the_work_dir_is_deleted(self):
+        """整个工作目录没了：说明、汇报、审核意见（连返工那轮）和清单在 keep 里都在，内容是最后的样子。"""
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n\n## 用户原话\n- 「登录要全」→ 1、2\n\n## 总验收\n- 走一遍\n")
+        os.makedirs(os.path.join(self.state, "shots"))
+        for name in ("a.png", os.path.join("shots", "b.md")):
+            with open(os.path.join(self.state, name), "w", encoding="utf-8") as f:
+                f.write("x")
+        self._write_brief("k-1", "# 登录\n\n对应总清单：1\n")
+        self._write_brief("k-2", "# 以后再派\n")
+        r = self._run_batches("k-1", FAKE_REVIEW_MODE="rework_once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        want = {n: self._text(n) for n in os.listdir(self.state) if n.endswith(".md")}
+        self.assertIn("- [x] 1. 能登录", want["goal.md"])
+        helpers.rmtree_safe(self.repo)
+        kept = self._kept()
+        self.assertEqual(kept.pop("from.txt"), os.path.realpath(self.state) + "\n")
+        self.assertEqual(kept, want)
+        self.assertLessEqual({"k-1.md", "k-1.out.md", "k-1.review.md", "k-1-fix1.md", "k-1-fix1.out.md", "k-1-fix1.review.md", "k-2.md"}, set(kept))
+
+    def test_notes_are_kept_before_the_work_starts(self):
+        """跑到一半被强行结束，来不及收尾：说明和清单已经存好了。"""
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n- [ ] 1. 能登录\n\n## 用户原话\n- 「要能登录」→ 1\n\n## 总验收\n- 走一遍\n")
+        self._write_brief("k-1", "# 登录\n\n对应总清单：1\n")
+        proc = subprocess.Popen(["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "k-1"], cwd=self.repo,
+                                env=self._env({"FAKE_WORK_HANG": "1"}), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.time() + 120
+        while time.time() < deadline and not self._calls():
+            time.sleep(0.05)
+        self.assertTrue(self._calls(), "agy 已经开跑")
+        rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
+        for key in ("pid", "agy_pid"):
+            os.killpg(int(rec[key]), signal.SIGKILL)
+        kept = self._kept()
+        self.assertEqual((kept["k-1.md"], kept["goal.md"]), (self._text("k-1.md"), self._text("goal.md")))
+
+    def test_batch_goes_on_when_notes_cannot_be_kept(self):
+        """存不进去只在日志里记一行：批次照常做完，做坏了的退出码也不变。"""
+        with open(os.path.join(self.home, "keep"), "w", encoding="utf-8") as f:
+            f.write("占住名字，建不了目录")
+        self._write_brief("k-1")
+        r = self._run_batches("k-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("结果：通过", r.stdout)
+        self.assertNotIn("没能另存", r.stdout + r.stderr)
+        log = self._text("k-1.log").splitlines()
+        self.assertEqual([i for i, line in enumerate(log) if "没能另存" in line], [0, len(log) - 1], log)
+        self.assertTrue(log[1].startswith("start "))
+        codes = []
+        for name in ("k-2", "k-3"):
+            self._write_brief(name)
+            codes.append(self._run_batches(name, FAKE_WORK_MODE="net_always", AGY_NET_MAX_RETRIES="0").returncode)
+            if name == "k-2":
+                os.remove(os.path.join(self.home, "keep"))
+        self.assertEqual(codes, [1, 1], "存得了、存不了，退出码一样")
+
     def test_many_flaws_run_as_several_tidy_batches(self):
         """小毛病太多：分好的几批自动一批接一批跑完，每批都按收尾来审，老板不用管。"""
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:

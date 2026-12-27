@@ -376,6 +376,7 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 | `.agy/` in your repository | Briefs, reports, logs and reviews. It ignores itself, so nothing gets committed. If `notes/` is already git-ignored, `notes/agy/` is used instead. |
 | `~/.local/state/agy/` | Settings, session records and fork worktrees |
 | `~/.local/state/agy/runs/` | One record per run, with its steps and their output. Only your user account can read the step contents. Deleted 7 days after the run ends. |
+| `~/.local/state/agy/keep/` | Copies of the task briefs, reports, reviews and goal lists, so they survive if a work folder is deleted. Only your user account can read them. Not deleted automatically. |
 
 ## Safety
 
