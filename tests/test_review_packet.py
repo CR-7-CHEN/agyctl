@@ -133,6 +133,16 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(full[a - 1], f"diff --git a/{path} b/{path}")
             self.assertTrue(b >= len(full) - 1 or full[b].startswith("diff --git "), full[b][:80])
 
+    def test_sample_images_named_in_the_brief_reach_the_reviewer(self):
+        """说明里用中文标点隔开的样板图，一张都不能漏，审核要拿它并排比。"""
+        names = ["w-light.png", "w-dark.png", "w-phone.png"]
+        for name in names:
+            with open(os.path.join(self.state, name), "w", encoding="utf-8"):
+                pass
+        light, dark, phone = (os.path.join(self.state, n) for n in names)
+        text = f"- 样板：{self.state}/w.html，图：{light}、{dark}（手机：{phone}）"
+        self.assertEqual(rp.find_shots(self.repo, self.state, "w", (text,)), [os.path.normpath(p) for p in (light, dark, phone)])
+
     def test_named_files_and_logic_come_before_styles(self):
         files = [
             {"path": p, "lines": [p], "add": n, "del": 0}

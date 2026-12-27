@@ -29,7 +29,7 @@ LOW_VALUE_RE = re.compile(
 )
 COMMON_NAMES = {"index.ts", "index.tsx", "index.js", "main.go", "main.ts", "main.py", "mod.rs", "__init__.py", "types.ts"}
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
-IMG_RE = re.compile(r"[^\s`'\"()\[\],;<>]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
+IMG_RE = re.compile(r"[^\s`'\"()（）\[\]，、；：,;<>|]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
 
 
 def read_limited(path, limit):
