@@ -143,6 +143,23 @@ class ReviewPacketTest(unittest.TestCase):
         text = f"- 样板：{self.state}/w.html，图：{light}、{dark}（手机：{phone}）"
         self.assertEqual(rp.find_shots(self.repo, self.state, "w", (text,)), [os.path.normpath(p) for p in (light, dark, phone)])
 
+    def test_images_written_as_file_links_are_found(self):
+        """汇报把图写成 file:// 链接时，审核要收得到，自查也不能说它不存在。"""
+        shots = os.path.join(self.repo, "notes", "my shots")
+        os.makedirs(shots)
+        for name in ("a.png", "b.png"):
+            with open(os.path.join(shots, name), "w", encoding="utf-8"):
+                pass
+        url = "file://" + shots.replace(" ", "%20")
+        proof = f"[图]({url}/a.png)、{url}/b.png"
+        want = [os.path.normpath(os.path.join(shots, n)) for n in ("a.png", "b.png")]
+        self.assertEqual(rp.find_shots(self.repo, self.state, "w", (proof,)), want)
+        report = f"| 要求 | 证据 | 结果 |\n|---|---|---|\n| 1.1 | {proof} | 达到 |\n\n真实环境：打开看过\n"
+        self.assertEqual(rp.selfcheck.unproved("", report, root=self.repo), [])
+        gone = rp.selfcheck.unproved("", report.replace("b.png", "c.png"), root=self.repo)
+        self.assertEqual(len(gone), 1, gone)
+        self.assertIn("c.png 不存在", gone[0])
+
     def test_named_files_and_logic_come_before_styles(self):
         files = [
             {"path": p, "lines": [p], "add": n, "del": 0}

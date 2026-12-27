@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
@@ -204,6 +205,12 @@ def brief_gaps(state, batch):
     return miss
 
 
+def images(text):
+    """文字里写到的图片路径，按出现顺序去重。写成 file:// 链接的还原成普通路径，%20 这类转义也还原。"""
+    found = (urllib.parse.unquote(re.sub(r"^file://", "", p, flags=re.I)) for p in IMG_RE.findall(text))
+    return list(dict.fromkeys(found))
+
+
 def _made_of(proof, steps, root, dirs):
     """证据里写的测试和截图是不是真有：测试要在最后一次改代码之后跑过，截图文件要在。"""
     out, edited = [], _last_edit(steps)[0]
@@ -212,7 +219,7 @@ def _made_of(proof, steps, root, dirs):
     # 整套一起跑的记录里没有文件名，跑过整套就不挑单个的；分身跑的记在分身那里
     if steps and not any("agy-fork" in (s.get("d") or "") for s in steps) and not any(not s.get("tests") for s in after):
         out += [f"测试 {n} 在最后一次改代码之后没见跑过" for n in cmdparse.test_files(proof) if n not in ran]
-    for p in dict.fromkeys(IMG_RE.findall(proof)):
+    for p in images(proof):
         spots = [p] if os.path.isabs(p) else [os.path.join(d, p) for d in dirs]
         # 只写了文件名、又不知道在哪个目录的，说不准，不冤枉它
         if (os.path.dirname(p) or len(dirs) > 1) and root and not any(os.path.exists(x) for x in spots):

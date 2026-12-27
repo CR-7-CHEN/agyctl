@@ -29,7 +29,6 @@ LOW_VALUE_RE = re.compile(
 )
 COMMON_NAMES = {"index.ts", "index.tsx", "index.js", "main.go", "main.ts", "main.py", "mod.rs", "__init__.py", "types.ts"}
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
-IMG_RE = re.compile(r"[^\s`'\"()（）\[\]，、；：,;<>|]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
 
 
 def read_limited(path, limit):
@@ -171,8 +170,8 @@ def find_shots(root, state, batch, texts):
             shots.append(real)
 
     for txt in texts:
-        for m in IMG_RE.finditer(txt):
-            add(m.group(0))
+        for p in selfcheck.images(txt):
+            add(p)
     for dname in (batch, f"{batch}-shots", "shots"):
         for cur, _, files in os.walk(os.path.join(state, dname)):
             for fn in sorted(files):
