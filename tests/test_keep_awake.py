@@ -156,6 +156,7 @@ class KeepAwakeTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(self.caf_log))
+        self.assertNotIn("插电", r.stdout + r.stderr, "没有 pmset 就不提")
 
 
 if __name__ == "__main__":

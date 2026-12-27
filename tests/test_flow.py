@@ -942,6 +942,32 @@ class FlowTest(unittest.TestCase):
                 os.remove(os.path.join(self.home, "keep"))
         self.assertEqual(codes, [1, 1], "存得了、存不了，退出码一样")
 
+    def test_says_once_when_the_computer_is_on_battery(self):
+        """没插电就开跑：给老板提醒一句，返工和下一批不重复；插着电、没电池、查不到的不提。只提醒，不影响结果。"""
+        cell = " -InternalBattery-0 (id=1)\t43%; discharging; 2:10 remaining present: true"
+
+        def pmset(says, code=0):
+            helpers.write_exec(os.path.join(self.bin_dir, "pmset"), f"#!/bin/sh\ncat <<'E'\n{says}\nE\nexit {code}\n")
+
+        def told(r):
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+            return [x for x in r.stdout.splitlines() if "插电" in x]
+
+        pmset("Now drawing from 'Battery Power'\n" + cell)
+        for name in ("bt-1", "bt-2", "bt-3"):
+            self._write_brief(name)
+        got = told(self._run_batches("bt-1", "bt-2", FAKE_REVIEW_MODE="rework_once"))
+        self.assertEqual([c["env"]["AGY_BATCH"] for c in self._calls()], ["bt-1", "bt-1-fix1", "bt-2"], "返工过一轮，又跑了下一批")
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], r"没插电（\d\d:\d\d 剩 43%）.*插上电源、别合盖")
+        pmset("Now drawing from 'AC Power'\n" + cell)
+        self.assertEqual(told(self._run_batches("bt-3")), [])
+        for says, code in (("Now drawing from 'AC Power'", 0), ("", 1)):  # 台式机、查不到
+            pmset(says, code)
+            r = subprocess.run(["zsh", "-c", "set -u; source $0/lib.zsh; power_hint", helpers.SCRIPTS_DIR], env=self._env(),
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
     def test_many_flaws_run_as_several_tidy_batches(self):
         """小毛病太多：分好的几批自动一批接一批跑完，每批都按收尾来审，老板不用管。"""
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:

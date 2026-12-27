@@ -220,6 +220,15 @@ keep_awake() {
   return 0
 }
 
+# 没插电时打印一行给老板：caffeinate 只防闲置睡眠，没电、合盖照样会睡。插着电、没有电池、查不到的都不打印。
+# 写上几点：放后台跑的，老板常常做完才看到这一行
+power_hint() {
+  command -v pmset >/dev/null 2>&1 || return 0
+  local got=$(pmset -g batt 2>/dev/null)
+  [[ $got == *"'Battery Power'"* && $got =~ '([0-9]+)%' ]] || return 0
+  print -r -- "电脑没插电（$(date '+%H:%M') 剩 ${match[1]}%）：没电或合上盖子电脑会睡，所有批次都停。请转告用户插上电源、别合盖。"
+}
+
 # 同一个目录同一时间只跑一个 agy；不同目录（不同项目、不同工作目录）互不等待。
 root_lock_dir() { print -r -- "$AGY_HOME/locks/root-$(print -rn -- "$1" | shasum | cut -c1-16)"; }
 

@@ -31,7 +31,7 @@
 ## 宿主差异
 
 - **等结果：** Claude Code 用后台运行，结束本轮后等完成通知（通知只回到派它的会话）；只有你出门很久时，才用 `CronCreate` 加每 2 小时巡检。Codex、Antigravity 没有完成通知：前台运行 `agy-run.sh`；工具超时把等待打断也没关系，agy 是脱离运行的；之后用 `agy-wait.sh <编号>` 接着等，或用 `agyctl status <编号>` 查，直到结束。
-- **防睡眠：** 脚本已经自动处理（`agy-run.sh`、`plan.sh`、`review.sh`、`ask.sh` 及分身的运行进程启动时，有 `caffeinate` 就后台运行 `caffeinate -i -w <运行进程pid>` 防闲置睡眠，结束自动退出；没有则跳过不报错）。Claude 桌面版的 `request_keep_awake` 变成可选。
+- **防睡眠：** 脚本已经自动处理（`agy-run.sh`、`plan.sh`、`review.sh`、`ask.sh` 及分身的运行进程启动时，有 `caffeinate` 就后台运行 `caffeinate -i -w <运行进程pid>` 防闲置睡眠，结束自动退出；没有则跳过不报错）。它挡不住合盖和没电，电脑一睡所有批次都停；没插电就派活时，`agy-run.sh` 会在输出开头提醒一句。Claude 桌面版的 `request_keep_awake` 变成可选。
 - **权限：** Codex 当老板时，这些脚本要写 `~/.local/state/agy` 还要联网。在沙箱里会失败，要用完全访问，或批准提权运行。Antigravity 的命令默认在沙箱里跑，执行不了技能脚本（报 `operation not permitted`），它会改为请求在沙箱外运行，批准即可；无界面模式（`agy -p`）弹不出批准，会直接拒，要在 settings.json 的 `permissions.allow` 里给用到的脚本逐条加 `command(<脚本绝对路径>)`（按前缀匹配，不支持通配）。
 
 ## 一个任务怎么走
@@ -80,7 +80,7 @@
 
 ## 你出门很久时
 
-说一声「我出门了，X 小时后回来」。在 Claude Code 里会加一个每 2 小时一次的兜底巡检，并让电脑不睡眠；全部做完后自己删掉巡检。脚本本身已自动用 `caffeinate` 防闲置睡眠。
+说一声「我出门了，X 小时后回来」。在 Claude Code 里会加一个每 2 小时一次的兜底巡检，并让电脑不睡眠；全部做完后自己删掉巡检。脚本本身已自动用 `caffeinate` 防闲置睡眠，但挡不住合盖和没电：走之前插上电源、别合盖，当老板的会话也会提醒你。
 
 ## 省钱的规矩（不用你管，了解即可）
 
