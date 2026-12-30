@@ -1,8 +1,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-PowerShell-111827?style=for-the-badge" alt="Windows 和 PowerShell" />
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10 或更新" />
-  <a href="https://github.com/kittors/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/kittors/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="测试状态" /></a>
-  <a href="https://github.com/kittors/agyctl/releases"><img src="https://img.shields.io/github/v/release/kittors/agyctl?style=for-the-badge&label=Release&color=8b5cf6" alt="最新版本" /></a>
+  <a href="https://github.com/CR-7-CHEN/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/CR-7-CHEN/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="测试状态" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT 许可证" /></a>
 </p>
 
@@ -36,9 +35,6 @@
   <img src="docs/images/tasks-zh.png" width="100%" alt="agyctl 任务列表：几个项目里正在跑的任务、最近一小时的走势，以及选中任务的最近动作" />
 </p>
 
-> [!NOTE]
-> 这是 [kittors/agyctl](https://github.com/kittors/agyctl) 的 Windows 移植版：原来的 zsh 脚本用 Python 重写，流程、设置和文件格式和原项目一样。macOS 请用原项目。移植版自己的问题不要提到原项目去。
-
 ## 这是什么
 
 agyctl 由两部分组成：
@@ -67,7 +63,7 @@ agyctl 由两部分组成：
 **运行**
 
 - **重活统一排队。** 所有任务的编译和测试共用一个全机队列，先看内存和 CPU 还有没有余量，再放行。
-- **不怕中断。** 关掉会话，任务照常跑完；Claude Code 重启或更新把任务带停了，它会自己接着做；断网恢复后自动接着做；遇到限流，新任务等额度恢复再开始。
+- **不怕中断。** 关掉会话，任务照常跑完；Claude Code 重启或更新也停不到它；断网恢复后自动接着做；遇到限流，新任务等额度恢复再开始。
 - **省着用额度。** 审核材料一次备齐，主要源码直接附上，不让审核自己去翻。干活会话到 20 万 token 自动压缩；压缩了 3 次还一处没改，就提醒它别再通读、先动手；一批用过 300 万就叫它收尾。
 
 **查看**
@@ -82,7 +78,7 @@ agyctl 由两部分组成：
 - [Git for Windows](https://git-scm.com/download/win)，以及 Python 3.10 或更新版本。依赖只有一个 `psutil`，安装时会自动装上
 - [Antigravity 命令行](https://antigravity.google/docs/cli-overview)（`agy`），已经登录
 - Claude Code、Codex 或 Antigravity，用来当老板
-- 可选：`PATH` 里有 `codex` 或 `claude`，就能让它们出方案或审核。`claude` 要支持 `--safe-mode`（在 2.1.332 上验证过）
+- 可选：`PATH` 里有 `codex` 或 `claude`，就能让它们出方案或审核。`claude` 要支持 `--safe-mode`
 
 ## 安装
 
@@ -116,7 +112,7 @@ agyctl 由两部分组成：
 
 2. 随便开一个终端看进度：
 
-   ```bash
+   ```powershell
    agyctl
    ```
 
@@ -124,7 +120,7 @@ agyctl 由两部分组成：
 
 想先看看界面，可以在克隆下来的目录里打开演示数据。它不调用模型，也不碰你自己的任务记录：
 
-```bash
+```powershell
 python docs/demo.py zh
 ```
 
@@ -196,10 +192,6 @@ python docs/demo.py zh
 ### 关于
 
 当前版本，以及几个入口：给项目点星、报告问题、提建议、提交代码。报告问题会在浏览器里打开表单，版本和系统信息已经填好，你在网页上点提交才会发出。
-
-<p align="center">
-  <img src="docs/images/about-zh.png" width="100%" alt="关于页：点星、报告问题、提建议、提交代码、看发布说明，下面是版本和系统信息" />
-</p>
 
 ### 按键
 
@@ -296,7 +288,7 @@ python docs/demo.py zh
 
 在设置页里改，或者用命令：
 
-```bash
+```powershell
 agyctl set reviewer codex
 agyctl set mode gentle
 agyctl unset reviewer
@@ -319,9 +311,9 @@ agyctl unset reviewer
 
 ### 干活用哪个模型
 
-老板写说明时给每批定一个难度，脚本按难度选模型和推理强度。难的和普通的用更强的 Neon，简单的（改文案、写文档、改名）用更省的 Helium。简单的被退回，返工时自动换成 Neon。Gemini 额度快不够时，新开工的、不动界面的批会自动改用 Helium xhigh，结论里会写明。实测同样的 token，Neon 扣的额度大约是 Helium 的 2.4 倍。
+老板写说明时给每批定一个难度，脚本按难度选模型和推理强度。难的和普通的用更强的 Neon，简单的（改文案、写文档、改名）用更省的 Helium。简单的被退回，返工时自动换成 Neon。Gemini 额度快不够时，新开工的、不动界面的批会自动改用 Helium xhigh，结论里会写明。
 
-```bash
+```powershell
 agyctl set worker-mode helium
 agyctl set worker-mode neon
 agyctl set easy-model gemini-4-neon-medium
@@ -360,15 +352,14 @@ agyctl set easy-model gemini-4-neon-medium
 |---|---|
 | 仓库里的 `.agy/` | 任务说明、汇报、日志和审核结论。它自带忽略规则，不会进提交。如果 `notes/` 本来就被 git 忽略，则改用 `notes/agy/`。 |
 | `~/.local/state/agy/` | 设置、会话记录和分身的工作目录 |
-| `~/.local/state/agy/runs/` | 每次运行的记录，包括每一步和它的输出。步骤内容只有你这个账号能读，任务结束 7 天后删掉。 |
-| `~/.local/state/agy/keep/` | 任务说明、汇报、审核结论和清单的另存，工作目录被删也找得回。只有你这个账号能读，不会自动删。 |
+| `~/.local/state/agy/runs/` | 每次运行的记录，包括每一步和它的输出。步骤内容在任务结束 7 天后删掉。 |
+| `~/.local/state/agy/keep/` | 任务说明、汇报、审核结论和清单的另存，工作目录被删也找得回。不会自动删。 |
 
 ## 安全
 
 - **任务运行时不再逐项请你授权。** 没人守着点确认，所以 `agy` 启动时带了 `--dangerously-skip-permissions`。它能执行你这个账号能执行的任何命令，只在你能接受这一点的地方用。
 - **拦推送只防手滑。** `agy` 运行期间，`git push` 会被转给一个必定失败的程序。模型要是存心绕，是绕得过去的。
 - **`agy` 的只读运行靠检查，没有沙箱。** 出方案、审核和提问时会要求它不动仓库，脚本事后比对，只要可能是它改的就报出来。用 `codex` 和 `claude` 时，走的是它们自己的只读模式。
-- **没有用 `agy --sandbox`。** 实测它会让 Go 编译和本地网络测试失败，却拦不住往家目录里写。
 - **遮口令只认常见格式。** 步骤的输出存在你自己的硬盘上，认得出来的口令会先遮掉；格式少见的仍可能留在里面。
 - **有些事一定要你亲口同意：** 删数据、放宽 CI 或质量检查、扩大白名单。这是写在提示词里的规矩，没有用代码强制。
 
@@ -377,12 +368,11 @@ agyctl set easy-model gemini-4-neon-medium
 - 队列只管通过它启动的任务，你手动跑的编译和测试不算在内。
 - 会话之间不会互相协调。同一个目录里的任务会排队；不同目录里的，要你自己避开同一批文件。
 - 「没动静」是根据日志、CPU 和网络判断的。连续 30 分钟没动静会请老板看一眼，不会自动停掉。
-- 每一步的完整内容从 v0.2.0 开始记录，更早的步骤只有摘要。
 
 ## 常见问题
 
 <details>
-<summary>提示 <code>agyctl: command not found</code></summary>
+<summary>提示找不到 <code>agyctl</code> 命令</summary>
 
 <br/>
 
@@ -439,11 +429,11 @@ agyctl set easy-model gemini-4-neon-medium
 
 ## 参与进来
 
-觉得好用的话，[点个星](https://github.com/kittors/agyctl)能让更多人看到它，`agyctl star` 直接带你过去。
+觉得好用的话，[点个星](https://github.com/CR-7-CHEN/agyctl)能让更多人看到它，`agyctl star` 直接带你过去。
 
 欢迎报告问题、提建议、提交代码，中英文都行。[CONTRIBUTING.md](CONTRIBUTING.md)（英文）写了怎么用演示数据看改动、怎么跑测试，以及代码都在哪。测试用的是假的 `agy`、`codex` 和 `claude`，不需要账号：
 
-```bash
+```powershell
 python tests/run.py
 ```
 

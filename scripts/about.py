@@ -10,7 +10,7 @@ import urllib.parse
 import plat
 import settings
 
-REPO_URL = "https://github.com/kittors/agyctl"
+REPO_URL = "https://github.com/CR-7-CHEN/agyctl"
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 LINKS = ("star", "issue", "idea", "pr", "releases")
 

@@ -17,7 +17,7 @@ Both open a form in your browser with your version and system filled in. Nothing
 1. Fork the repository and clone your fork. With the [GitHub CLI](https://cli.github.com):
 
    ```bash
-   gh repo fork kittors/agyctl --clone
+   gh repo fork CR-7-CHEN/agyctl --clone
    cd agyctl
    git switch -c my-change
    ```
@@ -46,7 +46,7 @@ Both open a form in your browser with your version and system filled in. Nothing
 4. Commit, push and open the pull request:
 
    ```bash
-   gh pr create -R kittors/agyctl
+   gh pr create -R CR-7-CHEN/agyctl
    ```
 
    The same tests run on Windows with Python 3.10 and 3.14. Both have to pass.

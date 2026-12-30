@@ -1,8 +1,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-PowerShell-111827?style=for-the-badge" alt="Windows with PowerShell" />
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10 or newer" />
-  <a href="https://github.com/kittors/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/kittors/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="Test status" /></a>
-  <a href="https://github.com/kittors/agyctl/releases"><img src="https://img.shields.io/github/v/release/kittors/agyctl?style=for-the-badge&label=Release&color=8b5cf6" alt="Latest release" /></a>
+  <a href="https://github.com/CR-7-CHEN/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/CR-7-CHEN/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="Test status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT license" /></a>
 </p>
 
@@ -36,9 +35,6 @@
   <img src="docs/images/tasks-en.png" width="100%" alt="The agyctl task list: running tasks from several projects, activity charts for the last hour, and the latest steps of the selected task" />
 </p>
 
-> [!NOTE]
-> This is a Windows port of [kittors/agyctl](https://github.com/kittors/agyctl). The zsh scripts were rewritten in Python; the flow, settings and file formats are the same as in the original. On macOS, use the original. Please don't report problems of this port there.
-
 ## What it is
 
 agyctl has two parts:
@@ -70,7 +66,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 **Running**
 
 - **One queue for heavy jobs.** Builds and tests from every task go through a machine-wide queue that checks memory and CPU headroom first.
-- **Detached runs.** Closing the session doesn't stop a task, and a task that goes down with a Claude Code restart or update picks up where it left off. Runs resume after a network drop, and new ones wait until a rate limit resets.
+- **Detached runs.** Closing the session doesn't stop a task, and a Claude Code restart or update doesn't reach it. Runs resume after a network drop, and new ones wait until a rate limit resets.
 - **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens. A worker that has compacted three times without changing anything is told to stop reading and start on the first item, and a batch that passes 3M is told to wrap up.
 
 **Watching**
@@ -85,7 +81,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 - [Git for Windows](https://git-scm.com/download/win), and Python 3.10 or newer. The only dependency is `psutil`, which the installer adds for you
 - [Antigravity CLI](https://antigravity.google/docs/cli-overview) (`agy`), signed in
 - Claude Code, Codex or Antigravity as the boss
-- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode` (tested with 2.1.332)
+- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode`
 
 ## Install
 
@@ -119,7 +115,7 @@ If something else already exists in one of these places, it's left alone. Your `
 
 2. Watch it from any terminal:
 
-   ```bash
+   ```powershell
    agyctl
    ```
 
@@ -127,7 +123,7 @@ If something else already exists in one of these places, it's left alone. Your `
 
 To look around first, open the interface with demo data from the cloned folder. It calls no models and leaves your own state alone:
 
-```bash
+```powershell
 python docs/demo.py en
 ```
 
@@ -199,10 +195,6 @@ The tool, model and effort of each role, and how much of the machine tasks may u
 ### About
 
 Your version, and shortcuts to star the project, report a problem, suggest a feature or send a pull request. A problem report opens in your browser with your version and system already filled in, and nothing is sent until you submit it there.
-
-<p align="center">
-  <img src="docs/images/about-en.png" width="100%" alt="The About page: star the project, report a problem, suggest a feature, open a pull request and read the release notes, with version and system information below" />
-</p>
 
 ### Keys
 
@@ -313,7 +305,7 @@ In the terminal:
 
 Change settings on the settings page or from the command line:
 
-```bash
+```powershell
 agyctl set reviewer codex
 agyctl set mode gentle
 agyctl unset reviewer
@@ -336,9 +328,9 @@ These are the ones you're most likely to change:
 
 ### Which model does the work
 
-The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. When your Gemini quota runs low, new batches that don't touch the interface switch to Helium at xhigh, and the result says so. For the same tokens, Neon used about 2.4 times the quota of Helium when we measured it.
+The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. When your Gemini quota runs low, new batches that don't touch the interface switch to Helium at xhigh, and the result says so.
 
-```bash
+```powershell
 agyctl set worker-mode helium
 agyctl set worker-mode neon
 agyctl set easy-model gemini-4-neon-medium
@@ -377,15 +369,14 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 |---|---|
 | `.agy/` in your repository | Briefs, reports, logs and reviews. It ignores itself, so nothing gets committed. If `notes/` is already git-ignored, `notes/agy/` is used instead. |
 | `~/.local/state/agy/` | Settings, session records and fork worktrees |
-| `~/.local/state/agy/runs/` | One record per run, with its steps and their output. Only your user account can read the step contents. Deleted 7 days after the run ends. |
-| `~/.local/state/agy/keep/` | Copies of the task briefs, reports, reviews and goal lists, so they survive if a work folder is deleted. Only your user account can read them. Not deleted automatically. |
+| `~/.local/state/agy/runs/` | One record per run, with its steps and their output. Deleted 7 days after the run ends. |
+| `~/.local/state/agy/keep/` | Copies of the task briefs, reports, reviews and goal lists, so they survive if a work folder is deleted. Not deleted automatically. |
 
 ## Safety
 
 - **Tasks run without permission prompts.** `agy` is started with `--dangerously-skip-permissions`, because nobody is there to answer. It can run any command your user account can, so only use it where you accept that.
 - **The push block prevents accidents, not intent.** While `agy` runs, `git push` is redirected to a helper that always fails. A model that tries to get around it could.
 - **Read-only runs on `agy` are checked, not sandboxed.** Plans, reviews and questions are told to leave the repository alone, and the script reports any change they might have made. On `codex` and `claude` they use those tools' own read-only modes.
-- **`agy --sandbox` is not used.** In our tests it broke Go builds and local network tests, and still allowed writes to the home directory.
 - **Masking catches common formats only.** Step output is stored on your disk with recognizable secrets removed. A secret in an unusual format can still end up there.
 - **Some things always need your approval:** deleting data, loosening CI or quality checks, and widening allowlists. This is a rule in the prompts and isn't enforced by code.
 
@@ -394,12 +385,11 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 - The queue only knows about jobs started through it. Builds you run by hand aren't counted.
 - Sessions don't coordinate with each other. Tasks in the same directory wait their turn, but in different directories it's up to you to keep them off the same files.
 - "Idle" is judged from logs, CPU and network activity. After 30 idle minutes the boss is asked to take a look; the task isn't stopped automatically.
-- Full step contents are recorded from v0.2.0 on. Older steps show their summary only.
 
 ## Questions and problems
 
 <details>
-<summary><code>agyctl: command not found</code></summary>
+<summary><code>agyctl</code> is not recognised</summary>
 
 <br/>
 
@@ -456,11 +446,11 @@ Something else? `agyctl issue` opens a report with your version and system fille
 
 ## Contributing
 
-If agyctl is useful to you, [a star](https://github.com/kittors/agyctl) helps others find it. `agyctl star` takes you there.
+If agyctl is useful to you, [a star](https://github.com/CR-7-CHEN/agyctl) helps others find it. `agyctl star` takes you there.
 
 Bug reports, ideas and pull requests are welcome in English or Chinese. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to preview a change with demo data, run the tests and find your way around the code. The tests use fake `agy`, `codex` and `claude` commands, so they need no account:
 
-```bash
+```powershell
 python tests/run.py
 ```
 
