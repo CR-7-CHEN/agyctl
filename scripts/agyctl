@@ -37,6 +37,7 @@ import boss_info  # noqa: E402
 import gate  # noqa: E402
 import i18n  # noqa: E402
 import palette  # noqa: E402
+import plat  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 import status  # noqa: E402
@@ -305,7 +306,7 @@ def _cmd_boss(args):
         return 0
     cmd = res["cmd"]
     try:
-        os.execvp(cmd[0], cmd)
+        return plat.run_tool(cmd, creationflags=0).returncode
     except OSError as e:
         return _err(_t_or(
             "cli.err.exec_boss", lang,
@@ -683,4 +684,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

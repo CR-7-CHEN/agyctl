@@ -11,14 +11,14 @@ import math
 import os
 import re
 import shlex
-import subprocess
 import time
 
 import gate
+import plat
 import session
 import settings
 
-RUNS = os.path.join(session.HOME, "runs")
+RUNS = plat.join(session.HOME, "runs")
 
 
 def _idle_minutes():
@@ -32,7 +32,19 @@ def _idle_minutes():
 
 IDLE = _idle_minutes() * 60
 HINT = IDLE / 3  # 安静超过它，状态里提示「可能在长时间思考」
-SCRIPTS = os.path.dirname(os.path.abspath(__file__)).replace(os.path.expanduser("~"), "~", 1)
+
+
+def command(name):
+    """给人照抄的脚本路径，用正斜杠，Git Bash 和 PowerShell 都能跑。项目路径带空格时改用技能目录里的链接，免得还要加引号。"""
+    here = os.path.dirname(os.path.realpath(__file__))
+    if " " in here:
+        for host in (".claude", ".codex", ".gemini"):
+            link = plat.join(os.path.expanduser("~"), host, "skills", "agy", "scripts")
+            if os.path.realpath(link) == here and " " not in link:
+                here = link
+                break
+    path = plat.slash(plat.join(here, name + ".exe"))
+    return f'"{path}"' if " " in path else path
 
 
 def read_text(path):
@@ -55,12 +67,12 @@ def dur(sec):
 
 
 def rec_path(code):
-    return os.path.join(RUNS, code + ".rec")
+    return plat.join(RUNS, code + ".rec")
 
 
 def load_runs():
     out = []
-    for p in glob.glob(os.path.join(RUNS, "*.rec")):
+    for p in glob.glob(plat.join(RUNS, "*.rec")):
         r = session.load(p)
         r["code"] = os.path.basename(p)[:-4]
         out.append(r)
@@ -71,7 +83,7 @@ def steps(code):
     """agy 的步骤记录（stream.py 写的），同一步的开始、结束合成一条。"""
     items, order = {}, []
     try:
-        with open(os.path.join(RUNS, code + ".steps"), encoding="utf-8") as f:
+        with open(plat.join(RUNS, code + ".steps"), encoding="utf-8") as f:
             for line in f:
                 try:
                     e = json.loads(line)
@@ -92,12 +104,12 @@ def log_path(r):
     if not st or not b:
         return ""
     if r.get("kind") == "ask":
-        return os.path.join(st, "ask", f"{r.get('code') or b}.log")
-    return os.path.join(st, b + (".codex.log" if r.get("kind") == "codex" else ".log"))
+        return plat.join(st, "ask", f"{r.get('code') or b}.log")
+    return plat.join(st, b + (".codex.log" if r.get("kind") == "codex" else ".log"))
 
 
 def files(r):
-    fs = [os.path.join(RUNS, r.get("code", "") + ext) for ext in (".rec", ".steps", ".beat")]
+    fs = [plat.join(RUNS, r.get("code", "") + ext) for ext in (".rec", ".steps", ".beat")]
     return fs + [p for p in (log_path(r), r.get("out", "")) if p]
 
 
@@ -126,9 +138,9 @@ def last_activity(r, runs):
 
 def holder(lock):
     """锁现在谁拿着：(pid, 说明)；没人拿、或拿着的进程已经不在，返回两个空串。"""
-    pid = read_text(os.path.join(lock, "pid"))
-    if pid and session.alive(pid):
-        return pid, read_text(os.path.join(lock, "who"))
+    pid = read_text(plat.join(lock, "pid"))
+    if pid and plat.same_proc(pid, read_text(plat.join(lock, "born"))):
+        return pid, read_text(plat.join(lock, "who"))
     return "", ""
 
 
@@ -148,7 +160,7 @@ def waiting_for(r):
     if r.get("kind") == "ask" and "run" not in r:
         return "queued: waiting for ask slot"
     if r.get("kind") not in ("codex", "ask") and "run" not in r:
-        lock = os.path.join(session.HOME, "locks",
+        lock = plat.join(session.HOME, "locks",
                             "root-" + hashlib.sha1(r.get("root", "").encode()).hexdigest()[:16])
         hp, who = holder(lock)
         return f"queued: {who} running in same directory" if hp and hp != pid else ""
@@ -157,7 +169,7 @@ def waiting_for(r):
         if tk and tk.get("state") == "w":
             return f"waiting for heavy queue: {tk.get('why') or 'queued'}"
         if kind == "heavy":
-            hp, who = holder(os.path.join(session.HOME, "heavy.lock"))
+            hp, who = holder(plat.join(session.HOME, "heavy.lock"))
             if hp and hp != wpid:
                 return f"waiting for heavy queue: {who}"
         elif kind == "mem":
@@ -165,73 +177,22 @@ def waiting_for(r):
     return ""
 
 
-def cpu_seconds(t):
-    """ps 的 time 列（[[dd-]hh:]mm:ss.ss）换成秒。"""
-    days = 0
-    if "-" in t:
-        d, t = t.split("-", 1)
-        days = int(d)
-    sec = 0.0
-    for part in t.split(":"):
-        sec = sec * 60 + float(part)
-    return days * 86400 + sec
-
-
 def procs(roots):
-    """这些进程、和它们同一进程组的、以及所有子孙进程：[(pid, CPU 秒, 名字)]。"""
-    roots = {int(p) for p in roots if str(p).isdigit()}
-    try:
-        out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,time=,comm="],
-                             capture_output=True, text=True, timeout=10).stdout
-    except Exception:
-        return []
-    rows, kids = {}, {}
-    for line in out.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) != 5:
-            continue
-        try:
-            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
-            rows[pid] = (pgid, cpu_seconds(parts[3]), os.path.basename(parts[4].strip()))
-        except ValueError:
-            continue
-        kids.setdefault(ppid, []).append(pid)
-    seen, todo = set(), [p for p, row in rows.items() if p in roots or row[0] in roots]
-    while todo:
-        p = todo.pop()
-        if p not in seen:
-            seen.add(p)
-            todo.extend(kids.get(p, []))
-    return [(p, rows[p][1], rows[p][2]) for p in sorted(seen)]
+    """这些进程和它们的所有子孙：[(pid, CPU 秒, 名字)]。"""
+    table = plat.proc_table()
+    pids = set()
+    for p in roots:
+        if str(p).isdigit():
+            pids |= plat.tree(p, table)
+    return [(p, plat.cpu_time(p), plat.proc_name(p)) for p in sorted(pids)]
 
 
-def running(pid):
-    """进程还在、而且不是已经结束只等收尸的僵尸。"""
-    if not session.alive(pid):
-        return False
-    try:
-        st = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))],
-                            capture_output=True, text=True, timeout=10).stdout.strip()
-    except Exception:
-        return True
-    return bool(st) and not st.startswith("Z")
+running = plat.alive
 
 
 def net_in(pids):
-    """这些进程累计收到的网络字节（macOS 的 nettop，一次要几秒）；看不到返回 None。"""
-    want = {str(p) for p in pids}
-    try:
-        out = subprocess.run(["nettop", "-P", "-L", "1", "-x", "-J", "bytes_in"],
-                             capture_output=True, text=True, timeout=30).stdout
-    except Exception:
-        return None
-    total, seen = 0, False
-    for line in out.splitlines():
-        parts = line.split(",")
-        if len(parts) > 1 and parts[0].rpartition(".")[2] in want and parts[1].strip().isdigit():
-            total += int(parts[1])
-            seen = True
-    return total if seen else None
+    """这些进程累计的读入和其他 I/O 字节。Windows 查不到单个进程的网络流量，但收发网络数据都算在里面；看不到返回 None。"""
+    return plat.io_bytes(pids)
 
 
 _AGY_FAST_MCP_RE = re.compile(r"/agy-fast/(?:[^/]+/)*mcp-server\.mjs$")
@@ -241,16 +202,14 @@ def is_resident_plugin(args):
     """仅对明确识别的 agy 常驻 MCP 插件返回 True；分不清一律返回 False。"""
     if not args or not args.strip():
         return False
-    s = args.strip()
-    if s == "<defunct>":
-        return False
+    s = args.strip().replace("\\", "/")
     try:
         toks = shlex.split(s)
     except ValueError:
         return False
     if not toks:
         return False
-    exe = os.path.basename(toks[0])
+    exe = os.path.basename(toks[0]).lower().removesuffix(".exe")
     if exe == "magpie" and len(toks) >= 2 and toks[1] == "mcp":
         return True
     if exe == "node" and len(toks) == 2 and ".." not in toks[1].split("/") and _AGY_FAST_MCP_RE.search(toks[1]):
@@ -258,56 +217,12 @@ def is_resident_plugin(args):
     return False
 
 
-def _parse_ps_args_rows(out):
-    rows, kids = {}, {}
-    for line in out.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 4:
-            continue
-        try:
-            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
-        except ValueError:
-            continue
-        stat = parts[3].strip()
-        args = parts[4].strip() if len(parts) > 4 else ""
-        rows[pid] = (ppid, pgid, stat, args)
-        kids.setdefault(ppid, []).append(pid)
-    return rows, kids
-
-
-def _ps_args_table():
-    """取一次全部进程：(进程号 -> (ppid, pgid, stat, args), 父 -> 子)；看不到进程表返回 None。"""
-    try:
-        proc = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,args="],
-            capture_output=True, text=True, timeout=10,
-        )
-    except Exception:
-        return None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-    return _parse_ps_args_rows(proc.stdout)
-
-
 def _live_under(table, root):
-    """root 的子孙（及同进程组）里除常驻插件外还活着的进程号集合；root 不在进程表里返回 None。"""
-    rows, kids = table
-    if root not in rows:
+    """root 的子孙里除常驻插件外还活着的进程号集合；root 不在进程表里返回 None。conhost 是系统给控制台程序配的，不算。"""
+    pids = plat.tree(root, table)
+    if not pids:
         return None
-    todo = list(kids.get(root, []))
-    if rows[root][1] == root:
-        todo.extend(p for p, row in rows.items() if row[1] == root)
-    live, seen = set(), {root}
-    while todo:
-        p = todo.pop()
-        if p in seen:
-            continue
-        seen.add(p)
-        todo.extend(kids.get(p, []))
-        _, _, stat, args = rows[p]
-        if stat and not stat.startswith("Z") and not is_resident_plugin(args):
-            live.add(p)
-    return live
+    return {p for p in pids if p != root and plat.proc_name(p) not in ("", "conhost") and not is_resident_plugin(plat.cmdline(p))}
 
 
 def has_bg_descendants(root_pid):
@@ -317,8 +232,7 @@ def has_bg_descendants(root_pid):
     """
     if not str(root_pid).isdigit():
         return None
-    table = _ps_args_table()
-    live = _live_under(table, int(root_pid)) if table else None
+    live = _live_under(plat.proc_table(), int(root_pid))
     return None if live is None else bool(live)
 
 
@@ -351,7 +265,7 @@ def _log_waiting_bg_tasks(log_path, step_mtime=0.0):
 def _waiting_bg(r, log_file="", runs_dir=None):
     """agy 的日志是否已声明只在等后台任务（且之后没有新步骤）。"""
     try:
-        step_mt = os.path.getmtime(os.path.join(runs_dir or RUNS, (r.get("code") or "?") + ".steps"))
+        step_mt = os.path.getmtime(plat.join(runs_dir or RUNS, (r.get("code") or "?") + ".steps"))
     except OSError:
         step_mt = 0.0
     return _log_waiting_bg_tasks(log_file or log_path(r), step_mtime=step_mt)
@@ -398,8 +312,8 @@ def command_pids(rs):
     for r in rs:
         if not _has_open_step(steps(r.get("code", ""))) or _waiting_bg(r):
             continue
-        table = table or _ps_args_table()
-        if not table or not r.get("agy_pid", "").isdigit():
+        table = table or plat.proc_table()
+        if not r.get("agy_pid", "").isdigit():
             return None
         live |= _live_under(table, int(r["agy_pid"])) or set()
     return live
@@ -407,7 +321,7 @@ def command_pids(rs):
 
 def resume_hint(r):
     if r.get("kind") == "ask":
-        return f"{SCRIPTS}/ask.sh --resume {r.get('code', '<id>')} '<follow-up>'"
+        return f"{command('ask')} --resume {r.get('code', '<id>')} '<follow-up>'"
     if r.get("kind") == "codex":
-        return f"{SCRIPTS}/codex-plan.sh {r.get('batch', '<name>')} --resume"
-    return f"{SCRIPTS}/agy-run.sh <new-batch> --resume {r.get('batch', '<batch>')}"
+        return f"{command('plan')} {r.get('batch', '<name>')} --resume"
+    return f"{command('agy-run')} <new-batch> --resume {r.get('batch', '<batch>')}"

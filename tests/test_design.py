@@ -18,6 +18,7 @@ import i18n  # noqa: E402
 import metrics  # noqa: E402
 import mkbars  # noqa: E402
 import palette  # noqa: E402
+import term  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 import status  # noqa: E402
@@ -414,12 +415,11 @@ class DesignAlignmentTest(unittest.TestCase):
         self.assertEqual(shot_html.THEMES["dark"]["fg"], "#d7dae0")
         self.assertEqual(shot_html.THEMES["light"]["bar_conc"], "#478ce2")
         self.assertEqual(shot_html.THEMES["light"]["bar_req"], "#47a9a9")
-        # 向上取整换算 0-1000 后再换回 0-255 必须一模一样
-        for c in range(256):
-            r, _, _ = palette.hex_to_curses_rgb(f"#{c:02x}0000")
-            self.assertEqual((r * 255) // 1000, c)
-        self.assertEqual(palette.reset_colors_seq([]), "")
-        self.assertEqual(palette.reset_colors_seq([253, 67, 73, 236]), "\x1b]104;67;73;236;253\x07")
+        # 真终端用的颜色和截图是同一份
+        self.assertEqual(term.style_codes()["bar_conc"], "\x1b[38;2;73;131;190m")
+        self.assertEqual(term.style_codes()["btn_active"], "\x1b[1;4;38;2;95;175;255m")
+        self.assertEqual(term.style_codes(light=True)["normal"], "")
+        self.assertEqual((term.style_codes(color=False)["dim"], term.style_codes(color=False)["accent"]), ("\x1b[2m", "\x1b[1m"))
         self.assertEqual(shot_html.CELL_W, 8)
         self.assertEqual(shot_html.LINE_H, 20)
         html_doc = shot_html.grid_to_html(_tasks_grid(True), theme="dark")

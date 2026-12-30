@@ -368,7 +368,7 @@ class SettingsIntegrationTest(unittest.TestCase):
             merged.update(extra_env)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch, "--no-review"],
+            [*helpers.script("agy-run"), batch, "--no-review"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -405,7 +405,7 @@ class SettingsIntegrationTest(unittest.TestCase):
             f.write("出个方案\n")
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.1"})
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "codex-plan.sh"), "p1"],
+            [*helpers.script("plan"), "p1"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -428,8 +428,11 @@ class SettingsIntegrationTest(unittest.TestCase):
             "AGY_BATCH": "lead1",
             "AGY_ROOT": self.repo,
         })
+        env["AGY_GATE_FAKE"] = os.path.join(self.home, "calm.json")  # 不看这台机器现在忙不忙
+        with open(env["AGY_GATE_FAKE"], "w", encoding="utf-8") as f:
+            json.dump({"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0}, f)
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", "w2"],
+            [*helpers.script("agy-fork"), "start", "w2"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -469,7 +472,7 @@ class SettingsIntegrationTest(unittest.TestCase):
                 })
                 # 一次申请 expected + 1 个，必然触发上限拒绝并报出精确上限
                 r = subprocess.run(
-                    ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", *names[: expected + 1]],
+                    [*helpers.script("agy-fork"), "start", *names[: expected + 1]],
                     cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
                 )
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -489,7 +492,7 @@ class SettingsIntegrationTest(unittest.TestCase):
                 "AGY_GATE_FAKE": fake,
             })
             rfb = subprocess.run(
-                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", *names[: exp_max + 1]],
+                [*helpers.script("agy-fork"), "start", *names[: exp_max + 1]],
                 cwd=self.repo, env=env_fb, capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(rfb.returncode, 2, rfb.stdout + rfb.stderr)
@@ -509,7 +512,7 @@ class SettingsIntegrationTest(unittest.TestCase):
             "AGY_GATE_FAKE": fake,
         })
         rp4 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", "w1"],
+            [*helpers.script("agy-fork"), "start", "w1"],
             cwd=self.repo, env=env_p4, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rp4.returncode, 2, rp4.stdout + rp4.stderr)
@@ -529,14 +532,14 @@ class SettingsIntegrationTest(unittest.TestCase):
         os.utime(rec, (now - 10, now - 10))
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.2"})
         r = subprocess.run(
-            ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, "watch.py"), "a9"],
+            [*helpers.plat.py(os.path.join(helpers.SCRIPTS_DIR, "watch.py")), "a9"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertIn("Confirmation needed: a9", r.stdout)
 
     def test_idle_global_via_agy_run_handoff(self):
-        # 通过 agy-run.sh 走 hand_off -> watch.py，确认全机 AGY_IDLE 生效并在 75 退出
+        # 通过 agy-run.exe 走 hand_off -> watch.py，确认全机 AGY_IDLE 生效并在 75 退出
         settings.save_file({"AGY_IDLE": "0.01"}, home=self.home)
         with open(os.path.join(self.state, "b-idle.md"), "w", encoding="utf-8") as f:
             f.write("慢任务\n" + helpers.CASES)
@@ -545,7 +548,7 @@ class SettingsIntegrationTest(unittest.TestCase):
             "AGY_POLL": "0.2",
         })
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-idle"],
+            [*helpers.script("agy-run"), "b-idle"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         # 清理脱离出去的假 agy 进程

@@ -40,9 +40,9 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: macOS version, Python version, `agy --version` and your terminal app
+      description: Windows version, Python version, `agy --version` and your terminal app
       placeholder: |
-        System: macOS 15.5 (arm64)
+        System: Windows 11 10.0.26100 (AMD64)
         Python: 3.13.2
         agy: 1.0.0
         Terminal: iTerm2 3.5

@@ -46,7 +46,7 @@ class BossInfoTest(unittest.TestCase):
     def _run_py(self, script, args, extra_env=None):
         env = helpers.clean_env(self.home, extra=extra_env)
         return subprocess.run(
-            ["python3", "-I", script, *args],
+            [*helpers.plat.py(script), *args],
             env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -478,7 +478,7 @@ class BossInfoTest(unittest.TestCase):
         })
         self.assertEqual(r_hi.returncode, 0, r_hi.stderr)
         self.assertIn("16万", r_hi.stdout)
-        self.assertIn("ask.sh", r_hi.stdout)
+        self.assertIn("ask.exe", r_hi.stdout)
 
         r_lo = self._run_py(BOSS_INFO_PY, ["context-hint", "200000"], extra_env={
             "HOME": fake_home, "CLAUDE_CODE_SESSION_ID": sid, "AGY_LANG": "zh",
@@ -532,7 +532,7 @@ class BossInfoTest(unittest.TestCase):
         payload = "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n"
         before = int(time.time())
         r = subprocess.run(
-            ["python3", "-I", STREAM_PY, out_json, self.runs, "a1"],
+            [*helpers.plat.py(STREAM_PY), out_json, self.runs, "a1"],
             input=payload, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -567,7 +567,7 @@ class BossInfoTest(unittest.TestCase):
             }},
         ]
         r2 = subprocess.run(
-            ["python3", "-I", STREAM_PY, out_json, self.runs, "a2"],
+            [*helpers.plat.py(STREAM_PY), out_json, self.runs, "a2"],
             input="\n".join(json.dumps(e) for e in events2) + "\n",
             capture_output=True, text=True, timeout=120,
         )

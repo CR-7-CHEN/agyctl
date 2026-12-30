@@ -4,7 +4,6 @@
 用法：
   lessons.py show <仓库目录>              打印本子里的几条，没有就不打印
   lessons.py note <仓库目录> <审核文件>   把这次审核写的教训记进去"""
-import fcntl
 import hashlib
 import os
 import re
@@ -13,6 +12,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plat  # noqa: E402
 import rework  # noqa: E402
 
 MOST, OFTEN, DAYS, LONG = 16, 8, 14, 80
@@ -31,7 +31,7 @@ def repo_of(root):
 def path_of(root):
     repo, name = repo_of(root)
     home = os.environ.get("AGY_HOME") or os.path.expanduser("~/.local/state/agy")
-    return os.path.join(home, "lessons", f"{name}-{hashlib.sha1(repo.encode()).hexdigest()[:6]}.md")
+    return plat.join(home, "lessons", f"{name}-{hashlib.sha1(repo.encode()).hexdigest()[:6]}.md")
 
 
 def rows(path):
@@ -69,8 +69,7 @@ def note(root, review):
         return
     path = path_of(root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".lock", "w") as lock:  # 几条线会同时写
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with plat.locked(path + ".lock"):  # 几条线会同时写
         kept = merge(rows(path), new.values(), time.strftime("%Y-%m-%d"))
         rework._write(path, "\n".join([
             "# 错题本", "", "审核退回过的错，脚本自动记，派活时带给干活的和审核。可以手改：删掉不要的，加上想提醒的。", "",
@@ -92,4 +91,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

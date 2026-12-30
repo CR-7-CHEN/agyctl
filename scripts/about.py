@@ -5,9 +5,9 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
 import urllib.parse
 
+import plat
 import settings
 
 REPO_URL = "https://github.com/kittors/agyctl"
@@ -17,7 +17,7 @@ LINKS = ("star", "issue", "idea", "pr", "releases")
 
 def _out(args, timeout=5):
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        r = plat.run_tool(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return ""
@@ -33,9 +33,7 @@ def version(repo=REPO_DIR):
 
 
 def system_text():
-    if sys.platform == "darwin":
-        return f"macOS {platform.mac_ver()[0]} ({platform.machine()})"
-    return f"{platform.system()} {platform.release()} ({platform.machine()})"
+    return f"Windows {platform.release()} {platform.version()} ({platform.machine()})"
 
 
 def agy_version():
@@ -47,7 +45,7 @@ def agy_version():
 
 def terminal_text(env=None):
     e = os.environ if env is None else env
-    name = {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm2", "vscode": "VS Code"}.get(e.get("TERM_PROGRAM", ""), e.get("TERM_PROGRAM", "")) or e.get("TERM", "")
+    name = {"vscode": "VS Code"}.get(e.get("TERM_PROGRAM", ""), e.get("TERM_PROGRAM", "")) or ("Windows Terminal" if e.get("WT_SESSION") else e.get("TERM", ""))
     ver = e.get("TERM_PROGRAM_VERSION", "")
     return f"{name} {ver}".strip() + (" (SSH)" if e.get("SSH_CONNECTION") else "")
 
@@ -88,10 +86,8 @@ def open_url(url, env=None):
     e = os.environ if env is None else env
     if e.get("SSH_CONNECTION") or e.get("SSH_TTY"):
         return False
-    tool = "open" if sys.platform == "darwin" else shutil.which("xdg-open")
-    if not tool:
-        return False
     try:
-        return subprocess.run([tool, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        os.startfile(url)
+        return True
+    except OSError:
         return False

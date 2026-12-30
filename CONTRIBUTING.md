@@ -22,25 +22,25 @@ Both open a form in your browser with your version and system filled in. Nothing
    git switch -c my-change
    ```
 
-   Work in a separate folder from the one your installed `agyctl` links to. The links point at that folder, so a half-finished edit there would affect tasks that are running.
+   Work in a separate folder from the one your installed `agyctl` links to. The installed commands point at that folder, so a half-finished edit there would affect tasks that are running.
 
 2. Look at your change with demo data. It calls no models and leaves your own tasks and settings alone:
 
    ```bash
-   python3 -I docs/demo.py en
-   python3 -I docs/demo.py zh
+   python docs/demo.py en
+   python docs/demo.py zh
    ```
 
 3. Run the tests. They use fake `agy`, `codex` and `claude` commands, so they need no account:
 
    ```bash
-   sh tests/run.sh
+   python tests/run.py
    ```
 
    While you work, one file is quicker:
 
    ```bash
-   python3 -W ignore -m unittest tests.test_tui
+   python -X utf8 -W ignore -m unittest tests.test_tui
    ```
 
 4. Commit, push and open the pull request:
@@ -49,12 +49,12 @@ Both open a form in your browser with your version and system filled in. Nothing
    gh pr create -R kittors/agyctl
    ```
 
-   The same tests run on macOS with Python 3.9 and 3.14. Both have to pass.
+   The same tests run on Windows with Python 3.10 and 3.14. Both have to pass.
 
 ## Ground rules
 
-- **Standard library only.** agyctl installs by cloning, with nothing to `pip install`.
-- **Python 3.9 has to work**, because it comes with macOS. That rules out `match` and `X | Y` in annotations that are evaluated.
+- **One dependency.** `psutil` is the only package outside the standard library. Everything specific to Windows goes through [`scripts/plat.py`](scripts/plat.py) and [`scripts/term.py`](scripts/term.py).
+- **Python 3.10 has to work.**
 - **Text goes in [`scripts/i18n.py`](scripts/i18n.py)**, as an English and Chinese pair. A test fails if one of them is missing.
 - **Colors go through [`scripts/palette.py`](scripts/palette.py)**, so light, dark and no-color terminals keep working.
 - **Add a test for what you change.** For a bug, the test should fail without your fix.
@@ -65,10 +65,13 @@ Both open a form in your browser with your version and system filled in. Nothing
 | Path | What it holds |
 |---|---|
 | `SKILL.md`, `references/` | What the boss, planner, reviewer and worker are told |
-| `scripts/agy-run.sh`, `review.sh`, `plan.sh`, `ask.sh` | Start a task, a review, a plan or a question |
+| `scripts/agy_run.py`, `review.py`, `plan.py`, `ask.py` | Start a task, a review, a plan or a question |
+| `scripts/lib.py`, `scripts/report.py` | What those share: records, locks, detached runs; the final summary |
+| `scripts/plat.py`, `scripts/term.py` | Everything that talks to Windows: processes, file locks, launchers; the console |
 | `scripts/stream.py` | Reads the event stream of a run and writes its records |
 | `scripts/stepstore.py` | Keeps the full content of each step, with secrets masked |
-| `scripts/bin/agy-heavy`, `scripts/gate.py` | The queue for builds and tests |
+| `scripts/heavy.py`, `scripts/gate.py` | The queue for builds and tests |
+| `scripts/fork.py` | Forks of a running task |
 | `scripts/agyctl` | The command line |
 | `scripts/tui.py` | Dashboard state, keys and the task pages |
 | `scripts/tui_stats.py`, `tui_step.py`, `tui_about.py` | The Stats, step and About pages |

@@ -1,19 +1,14 @@
 """agyctl TUI 全量测试：纯函数交互、极端排版矩阵、中文无多余英文、300 条记录、pty 双方向键编码与彩色截图。"""
-import codecs
-import fcntl
 import json
 import os
-import pty
 import re
-import select
-import struct
 import subprocess
 import sys
-import termios
 import time
 import unittest
 from unittest import mock
 
+from tests.conpty import Pty
 from tests import helpers
 from tests import shot_html
 from tests import test_i18n
@@ -24,9 +19,9 @@ import i18n  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 import status  # noqa: E402
+import term  # noqa: E402
 import tui  # noqa: E402
 
-AGYCTL = os.path.join(helpers.SCRIPTS_DIR, "agyctl")
 
 # 固定本地时间：2026-12-22 09:20:00
 WAIT = 120  # 等画面出现的上限（秒）：正常一两秒就到，只在机器很忙或真出错时才等这么久
@@ -672,7 +667,6 @@ class TuiLogicTest(unittest.TestCase):
         self.assertNotEqual(s["selected_code"], target)
 
     def test_styles_put_spans_and_spark_symbols(self):
-        import curses
         # 走势块字符全部安全且按 1 列宽算
         for ch in "▁▂▃▄▅▆▇":
             self.assertIn(ch, tui._SAFE_SYMBOLS)
@@ -694,89 +688,41 @@ class TuiLogicTest(unittest.TestCase):
         tui._put_spans(g3, 0, 0, 5, [("改 ", "dim"), ("中文名", "cyan")])
         self.assertEqual(g3.row_text(0).rstrip(), "改 …")
 
-        # 256 深色 / 256 浅色 / 8 色 / NO_COLOR 属性检查
-        pairs_seen = {}
-        def fake_init_pair(idx, fg, bg):
-            pairs_seen[idx] = (fg, bg)
+    def test_console_screen_writes_only_changed_rows(self):
+        """真终端：颜色照设计稿，中文和宽度不定的字后面重新定位，没变的行不重写。"""
+        wrote = []
+        fake = mock.Mock(size=lambda: (2, 20), write=wrote.append)
+        scr = tui.ConsoleScreen(fake, env={"TERM": "xterm-256color"})
+        scr.put(0, 0, "中文", "accent")
+        scr.put(0, 5, "a…b", "dim")
+        scr.refresh()
+        self.assertIn("\x1b[1;1H\x1b[0m\x1b[38;2;95;175;255m中文", wrote[0])
+        self.assertIn("a…\x1b[8Gb", wrote[0])
+        self.assertIn("\x1b[2;1H", wrote[0])
+        self.assertTrue(wrote[0].endswith("\x1b[?25l"))
+        scr.clear()
+        scr.put(0, 0, "中文", "accent")
+        scr.put(0, 5, "a…c", "dim")
+        scr.set_cursor(1, 3, True)
+        scr.refresh()
+        self.assertIn("\x1b[8Gc", wrote[1])
+        self.assertNotIn("\x1b[2;1H", wrote[1], "第二行没变")
+        self.assertTrue(wrote[1].endswith("\x1b[2;4H\x1b[?25h"))
+        plain = tui.ConsoleScreen(fake, env={"NO_COLOR": "1"})
+        self.assertNotIn("38;2", "".join(plain.codes.values()))
+        for light in ("0;15", "0;231"):
+            self.assertEqual(tui.ConsoleScreen(fake, env={"COLORFGBG": light}).codes["normal"], "")
 
-        with mock.patch.object(curses, "has_colors", return_value=True), \
-             mock.patch.object(curses, "start_color"), \
-             mock.patch.object(curses, "use_default_colors"), \
-             mock.patch.object(curses, "can_change_color", return_value=True), \
-             mock.patch.object(curses, "init_color") as m_init_color, \
-             mock.patch.object(curses, "init_pair", side_effect=fake_init_pair), \
-             mock.patch.object(curses, "color_pair", side_effect=lambda i: i * 100), \
-             mock.patch.object(curses, "COLORS", 256, create=True):
-            pairs_seen.clear()
-            sd = tui.CursesScreen(object(), env={"TERM": "xterm-256color"})
-            self.assertEqual((pairs_seen[6][0], pairs_seen[7][0], pairs_seen[8][0]), (80, 141, 236))
-            self.assertEqual((pairs_seen[9][0], pairs_seen[10][0], pairs_seen[11][0], pairs_seen[12][0]), (253, 231, 67, 73))
-            self.assertEqual(sd.attrs["done"], 200)
-            self.assertEqual(sd.changed_colors, [67, 73, 236, 253])
-            self.assertEqual(m_init_color.call_count, 4)
-            for k in ("cyan", "cyan_bold", "violet", "line", "white", "bar_conc", "bar_req"):
-                self.assertIn(k, sd.attrs)
-            pairs_seen.clear()
-            m_init_color.reset_mock()
-            sl = tui.CursesScreen(object(), env={"TERM": "xterm-256color", "COLORFGBG": "0;15"})
-            self.assertEqual((pairs_seen[6][0], pairs_seen[7][0], pairs_seen[8][0]), (30, 97, 252))
-            self.assertEqual(sl.changed_colors, [68, 73])
-            self.assertEqual(m_init_color.call_count, 2)
+    def test_console_events_become_key_names(self):
+        def key(vk=0, char="\0", down=1, ctrl=0):
+            return term.key_name(term._Key(down, 1, vk, 0, char, ctrl))
 
-        # can_change_color 为假时不调 init_color、不记 changed_colors
-        with mock.patch.object(curses, "has_colors", return_value=True), \
-             mock.patch.object(curses, "start_color"), \
-             mock.patch.object(curses, "use_default_colors"), \
-             mock.patch.object(curses, "can_change_color", return_value=False), \
-             mock.patch.object(curses, "init_color") as m_no_chg, \
-             mock.patch.object(curses, "init_pair", side_effect=fake_init_pair), \
-             mock.patch.object(curses, "color_pair", side_effect=lambda i: i * 100), \
-             mock.patch.object(curses, "COLORS", 256, create=True):
-            s_nc = tui.CursesScreen(object(), env={"TERM": "xterm-256color"})
-            self.assertEqual(s_nc.changed_colors, [])
-            m_no_chg.assert_not_called()
-
-        # run_tui 退出路径（正常、Ctrl-C、抛异常）均写出 OSC 104；没改过色就不写
-        import io
-        for mode in ("normal", "ctrlc", "boom", "unchanged"):
-            fake_out = io.StringIO()
-            def _fake_wrap(fn, tab, changed):
-                if mode != "unchanged":
-                    changed[:] = [67, 73, 236, 253]
-                if mode == "ctrlc":
-                    raise KeyboardInterrupt()
-                if mode == "boom":
-                    raise RuntimeError("boom")
-                return 0
-            with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}), \
-                 mock.patch.object(curses, "wrapper", side_effect=_fake_wrap), \
-                 mock.patch.object(sys, "stdout", fake_out):
-                if mode == "boom":
-                    with self.assertRaises(RuntimeError):
-                        tui.run_tui()
-                else:
-                    self.assertEqual(tui.run_tui(), 0)
-            if mode == "unchanged":
-                self.assertEqual(fake_out.getvalue(), "")
-            else:
-                self.assertEqual(fake_out.getvalue(), "\x1b]104;67;73;236;253\x07")
-
-        with mock.patch.object(curses, "has_colors", return_value=True), \
-             mock.patch.object(curses, "start_color"), \
-             mock.patch.object(curses, "use_default_colors"), \
-             mock.patch.object(curses, "init_pair", side_effect=fake_init_pair), \
-             mock.patch.object(curses, "color_pair", side_effect=lambda i: i * 100), \
-             mock.patch.object(curses, "COLORS", 8, create=True):
-            pairs_seen.clear()
-            s8 = tui.CursesScreen(object(), env={"TERM": "xterm"})
-            self.assertEqual((pairs_seen[6][0], pairs_seen[7][0]), (curses.COLOR_CYAN, curses.COLOR_MAGENTA))
-            self.assertEqual(s8.attrs["line"], curses.A_DIM)
-
-        sn = tui.CursesScreen(object(), env={"TERM": "xterm-256color", "NO_COLOR": "1"})
-        self.assertFalse(sn.has_color)
-        self.assertEqual(sn.attrs["cyan"], curses.A_BOLD)
-        self.assertEqual(sn.attrs["violet"], curses.A_BOLD)
-        self.assertEqual(sn.attrs["line"], curses.A_DIM)
+        self.assertEqual([key(0x26), key(0x0D, "\r"), key(0x1B, "\x1b"), key(0x09, "\t"), key(0x09, "\t", ctrl=0x10), key(0x20, " ")],
+                         ["UP", "ENTER", "ESC", "TAB", "BTAB", "SPACE"])
+        self.assertEqual([key(0x43, "\x03", ctrl=8), key(0x41, "a"), key(0, "中"), key(0x10), key(0x41, "a", down=0)], ["CTRL_C", "a", "中", None, None])
+        self.assertEqual(key(0x12, "é", down=0), "é", "Alt 加数字键输入的字在松开时给")
+        mouse = lambda buttons, flags=0: term.mouse_name(term._Mouse(1, 1, buttons, 0, flags))
+        self.assertEqual([mouse(1), mouse(0), mouse(1, 1), mouse(120 << 16, 4), mouse((-120 & 0xFFFF) << 16, 4)], ["click", None, None, "wheel_up", "wheel_down"])
 
     def test_clock_and_data_monotonic_no_actions(self):
         # 任务页、详情页、日志页上的 clock 事件均只更新 now，绝不产生副作用动作
@@ -1914,138 +1860,68 @@ class TuiPtyTest(unittest.TestCase):
         helpers.rmtree_safe(self.repo)
         helpers.rmtree_safe(self.bin_dir)
 
+    def _open(self, args, env, rows=24, cols=100):
+        """在伪终端里打开界面，返回 (终端, 画面, 收一会儿输出的函数)。界面只重画变化的部分，所以都看画面。"""
+        p = Pty([*helpers.script("agyctl"), *args], env=env, cwd=self.repo, rows=rows, cols=cols)
+        self.addCleanup(p.close)
+        vt, seen = VT(rows, cols), [0]
+
+        def pump(wait_s):
+            end = time.time() + wait_s
+            while True:
+                text = p.text
+                if "\ufffd" not in text[-2:]:  # 半个字先不收
+                    vt.feed(text[seen[0]:])
+                    seen[0] = len(text)
+                if time.time() >= end:
+                    return
+                time.sleep(0.02)
+
+        return p, vt, pump
+
+    def _until(self, p, vt, pump, *marks):
+        end = time.time() + WAIT
+        while not all(m in vt.text() for m in marks):
+            self.assertLess(time.time(), end, f"没等到 {marks}：{vt.text()}")
+            self.assertIsNone(p.poll(), f"提前退出了：{p.text[-2000:]}")
+            pump(0.05)
+
     def _run_pty_sequence(self, args, extra_env, steps):
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
-        attrs = termios.tcgetattr(slave)
-        attrs[3] |= termios.ECHO | termios.ICANON
-        termios.tcsetattr(slave, termios.TCSANOW, attrs)
-        before = termios.tcgetattr(slave)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
+        p, vt, pump = self._open(args, env)
+        self._until(p, vt, pump, "pty-live-1")
+        for payload, *mark in steps:
+            p.write(payload)
+            self._until(p, vt, pump, *mark)
+            pump(0.2)
+        rc = p.wait(WAIT)
+        return rc, p.text, vt
 
-        def _attach():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-
-        proc = subprocess.Popen(
-            [AGYCTL, *args], cwd=self.repo, env=env,
-            stdin=slave, stdout=slave, stderr=slave,
-            close_fds=True, preexec_fn=_attach,
-        )
-        buf = b""
-        try:
-            screen = VT(24, 100)
-            dec = codecs.getincrementaldecoder("utf-8")("replace")
-
-            def drain(wait_s, marker=None):
-                """读到 marker 出现为止。界面只重画变化的部分，整串字不一定连着输出，所以看画面；
-                TERM=dumb 时是一行行往下打，可能滚出画面，所以原始输出也看。"""
-                nonlocal buf
-                fresh = ""
-                deadline = time.time() + wait_s
-                while time.time() < deadline:
-                    if marker and (marker in fresh or marker in screen.text()):
-                        return
-                    r, _, _ = select.select([master], [], [], 0.05)
-                    if r:
-                        try:
-                            chunk = os.read(master, 8192)
-                        except OSError:
-                            break
-                        if not chunk:
-                            break
-                        buf += chunk
-                        text = dec.decode(chunk)
-                        fresh += text
-                        screen.feed(text)
-                else:
-                    if marker:
-                        raise AssertionError(f"没等到「{marker}」：{screen.text()}")
-
-            drain(WAIT, "pty-live-1")
-            for step in steps:
-                payload, pause = step[0], step[1]
-                marker = step[2] if len(step) > 2 else None
-                os.write(master, payload)
-                drain(pause, marker)
-            deadline = time.time() + WAIT
-            while proc.poll() is None and time.time() < deadline:
-                drain(0.05)
-            rc = proc.wait(timeout=WAIT)
-            after = termios.tcgetattr(master)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=WAIT)
-            os.close(slave)
-            os.close(master)
-        return rc, buf.decode("utf-8", "replace"), before, after
-
-    def test_pty_both_arrow_encodings_and_vt_verify(self):
-        for name, right, left, down in (
-            ("csi", b"\x1b[C", b"\x1b[D", b"\x1b[B"),
-            ("ss3", b"\x1bOC", b"\x1bOD", b"\x1bOB"),
-        ):
-            with self.subTest(encoding=name):
-                # → ← ↓ 回车 Esc Tab q
-                rc, out, before, after = self._run_pty_sequence(
-                    ["tui"],
-                    {"TERM": "xterm-256color", "AGY_LANG": "zh"},
-                    [
-                        (right, 0.2),
-                        (left, 0.2),
-                        (down, 0.2),
-                        (b"\r", WAIT, "给它插话"),
-                        (b"\x1b", WAIT, "设置"),
-                        (b"\t", WAIT, "近 7 天"),
-                        (b"\t", WAIT, "档位"),
-                        (b"q", 0.2),
-                    ],
-                )
-                self.assertEqual(rc, 0)
-                vt = VT(24, 100)
-                vt.feed(out)
-                txt = vt.text()
-                self.assertIn("任务", txt)
-                self.assertIn("设置", txt)
-                self.assertIn("档位", txt)
-                self.assertEqual(after[3] & (termios.ECHO | termios.ICANON), before[3] & (termios.ECHO | termios.ICANON))
-                self.assertEqual(after[0], before[0])
-
-    def test_pty_key_right_after_esc_is_not_lost(self):
-        # Esc 和后面的键一起到（机器忙时常见）：先回列表，再切到统计页，后一个键不能被吞掉
-        rc, _, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "zh"},
-            [(b"\r", WAIT, "Esc 返回"), (b"\x1b\t", WAIT, "近 7 天"), (b"q", 0.2)],
-        )
-        self.assertEqual(rc, 0)
-        for nxt, put_back in (("\t", "unget_wch"), (tui.curses.KEY_DOWN, "ungetch")):
-            scr = mock.Mock()
-            scr.get_wch.return_value = nxt
-            with self.subTest(key=nxt), mock.patch.object(tui.curses, put_back) as back:
-                self.assertEqual(tui._read_curses_esc_key(scr), "ESC")
-                back.assert_called_once_with(nxt)
+    def test_pty_keys_and_vt_verify(self):
+        # → ← ↓ 回车 Esc Tab q
+        env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"TERM": "xterm-256color", "AGY_LANG": "zh"})
+        p, vt, pump = self._open(["tui"], env)
+        self._until(p, vt, pump, "pty-live-1")
+        for payload, mark in ((b"\x1b[C", "任务"), (b"\x1b[D", "任务"), (b"\x1b[B", "任务"), (b"\r", "给它插话"), (b"\x1b", "设置"),
+                              (b"\t", "近 7 天"), (b"\t", "档位")):
+            p.write(payload)
+            self._until(p, vt, pump, mark)
+        p.resize(30, 90)  # 改窗口大小会整屏重排
+        vt2 = VT(30, 90)
+        vt.R, vt.C, vt.g, vt.bot = vt2.R, vt2.C, vt2.g, vt2.bot
+        self._until(p, vt, pump, "档位", "流程")
+        p.write(b"q")
+        self.assertEqual(p.wait(WAIT), 0)
 
     def test_pty_english_and_ctrl_c_and_no_color_and_dumb(self):
-        rc_en, out_en, before_en, after_en = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", WAIT, "Last 7 days"), (b"\t", WAIT, "Roles"), (b"\x03", 0.2)]
+        rc_en, _, _ = self._run_pty_sequence(
+            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", "Last 7 days"), (b"\t", "Roles", "Tasks", "Settings"), (b"\x03",)]
         )
         self.assertEqual(rc_en, 0)
-        vt = VT(24, 100)
-        vt.feed(out_en)
-        self.assertIn("Tasks", vt.text())
-        self.assertIn("Settings", vt.text())
-        self.assertEqual(after_en[3] & (termios.ECHO | termios.ICANON), before_en[3] & (termios.ECHO | termios.ICANON))
-
-        rc_nc, out_nc, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "NO_COLOR": "1", "AGY_LANG": "zh"}, [(b"q", 0.2)]
-        )
+        rc_nc, out_nc, _ = self._run_pty_sequence(["tui"], {"TERM": "xterm-256color", "NO_COLOR": "1", "AGY_LANG": "zh"}, [(b"q",)])
         self.assertEqual(rc_nc, 0)
-        self.assertIn("pty-live-1", out_nc)
-
-        rc_d, out_d, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "dumb", "AGY_LANG": "zh"}, [(b"\x1b[C", 0.2), (b"q", 0.2)]
-        )
+        self.assertNotIn("38;2;", out_nc)
+        rc_d, out_d, _ = self._run_pty_sequence(["tui"], {"TERM": "dumb", "AGY_LANG": "zh"}, [(b"\x1b[C",), (b"q",)])
         self.assertEqual(rc_d, 0)
         self.assertIn("pty-live-1", out_d)
 
@@ -2103,95 +1979,51 @@ class TuiPtyTest(unittest.TestCase):
                     rd, sd = tui._load_all_data()
                     sim = tui.new_state(runs_data=rd, settings_data=sd, now=cur_now, width=cols_n, height=rows_n, lang="zh")
 
-                master, slave = pty.openpty()
-                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows_n, cols_n, 0, 0))
-                def _attach():
-                    os.setsid()
-                    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-                proc = subprocess.Popen(
-                    [AGYCTL, "tui"], cwd=self.repo, env=env_dict,
-                    stdin=slave, stdout=slave, stderr=slave,
-                    close_fds=True, preexec_fn=_attach,
-                )
-                vt = VT(rows_n, cols_n)
-                dec = codecs.getincrementaldecoder("utf-8")("replace")
+                p, vt, pump = self._open(["tui"], env_dict, rows_n, cols_n)
+                self._until(p, vt, pump, "pty-live-1")
+                for step_name, key_bytes in seq:
+                    dur_re = re.compile(r"\d+ 小时 \d{2} 分 \d{2} 秒|\d+ 分 \d{2} 秒|\d+ 秒")
+                    clk_re = re.compile(r"\d{2}:\d{2}:\d{2}")
 
-                def pump(wait_s):
-                    end = time.time() + wait_s
-                    while time.time() < end:
-                        r, _, _ = select.select([master], [], [], 0.03)
-                        if r:
-                            try:
-                                chunk = os.read(master, 65536)
-                            except OSError:
-                                return
-                            if not chunk:
-                                return
-                            vt.feed(dec.decode(chunk))
+                    def _mask(lines_in):
+                        out = [dur_re.sub("<DUR>", ln) for ln in lines_in]
+                        if out:
+                            out[0] = clk_re.sub("<CLK>", out[0])
+                        return out
 
-                try:
-                    # 等待首帧完成
-                    deadline = time.time() + WAIT
-                    while time.time() < deadline:
-                        pump(0.1)
-                        if "pty-live-1" in vt.text():
-                            break
-                    for step_name, key_bytes in seq:
-                        dur_re = re.compile(r"\d+ 小时 \d{2} 分 \d{2} 秒|\d+ 分 \d{2} 秒|\d+ 秒")
-                        clk_re = re.compile(r"\d{2}:\d{2}:\d{2}")
-
-                        def _mask(lines_in):
-                            out = [dur_re.sub("<DUR>", ln) for ln in lines_in]
-                            if out:
-                                out[0] = clk_re.sub("<CLK>", out[0])
-                            return out
-
+                    if key_bytes is not None:
+                        p.write(key_bytes)
+                    with mock.patch.dict(os.environ, env_dict, clear=True), \
+                         mock.patch.object(activity, "RUNS", os.path.join(self.home, "runs")), \
+                         mock.patch.object(status, "HOME", self.home), \
+                         mock.patch.object(status, "RUNS", os.path.join(self.home, "runs")), \
+                         mock.patch.object(session, "HOME", self.home), \
+                         mock.patch.object(session, "SESS", os.path.join(self.home, "sessions")):
                         if key_bytes is not None:
-                            os.write(master, key_bytes)
-                        with mock.patch.dict(os.environ, env_dict, clear=True), \
-                             mock.patch.object(activity, "RUNS", os.path.join(self.home, "runs")), \
-                             mock.patch.object(status, "HOME", self.home), \
-                             mock.patch.object(status, "RUNS", os.path.join(self.home, "runs")), \
-                             mock.patch.object(session, "HOME", self.home), \
-                             mock.patch.object(session, "SESS", os.path.join(self.home, "sessions")):
-                            if key_bytes is not None:
-                                kmap = {b"a": "a", b"\x1b[C": "RIGHT", b"\r": "ENTER", b"\x1b": "ESC", b"3": "3"}
-                                sim, acts = tui.handle_event(sim, {"type": "key", "key": kmap[key_bytes]})
-                                if acts:
-                                    sim = tui.execute_actions(sim, acts)
-                            # 等到真实画面和画面函数一致为止；机器忙时按键后要过一会儿才刷完
-                            deadline = time.time() + WAIT
-                            while True:
-                                pump(0.1)
-                                g = tui.StyledGrid(rows_n, cols_n)
-                                tui.render(sim, g)
-                                exp = [ln.rstrip() for ln in g.lines()]
-                                got = vt.lines()
-                                if _mask(got) == _mask(exp) or time.time() >= deadline:
-                                    break
-                        if step_name in ("tasks", "all", "detail"):
-                            self.assertTrue(any(dur_re.search(ln) for ln in got), f"no duration text at {step_name}: {got}")
-                            self.assertTrue(any(dur_re.search(ln) for ln in exp), f"no duration text in exp at {step_name}: {exp}")
-                        self.assertEqual(
-                            _mask(got),
-                            _mask(exp),
-                            f"step {step_name} mismatch at {cols_n}x{rows_n}",
-                        )
-                    os.write(master, b"q")
-                    # 一直读到进程退出：收尾输出没人读，macOS 会让它卡在退出那一步
-                    deadline = time.time() + WAIT
-                    while proc.poll() is None and time.time() < deadline:
-                        pump(0.05)
-                    proc.wait(timeout=WAIT)
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        try:
-                            proc.wait(timeout=WAIT)
-                        except subprocess.TimeoutExpired:
-                            pass
-                    os.close(slave)
-                    os.close(master)
+                            kmap = {b"a": "a", b"\x1b[C": "RIGHT", b"\r": "ENTER", b"\x1b": "ESC", b"3": "3"}
+                            sim, acts = tui.handle_event(sim, {"type": "key", "key": kmap[key_bytes]})
+                            if acts:
+                                sim = tui.execute_actions(sim, acts)
+                        # 等到真实画面和画面函数一致为止；机器忙时按键后要过一会儿才刷完
+                        deadline = time.time() + WAIT
+                        while True:
+                            pump(0.1)
+                            g = tui.StyledGrid(rows_n, cols_n)
+                            tui.render(sim, g)
+                            exp = [ln.rstrip() for ln in g.lines()]
+                            got = vt.lines()
+                            if _mask(got) == _mask(exp) or time.time() >= deadline:
+                                break
+                    if step_name in ("tasks", "all", "detail"):
+                        self.assertTrue(any(dur_re.search(ln) for ln in got), f"no duration text at {step_name}: {got}")
+                        self.assertTrue(any(dur_re.search(ln) for ln in exp), f"no duration text in exp at {step_name}: {exp}")
+                    self.assertEqual(
+                        _mask(got),
+                        _mask(exp),
+                        f"step {step_name} mismatch at {cols_n}x{rows_n}",
+                    )
+                p.write(b"q")
+                self.assertEqual(p.wait(WAIT), 0)
 
     def test_pty_seconds_tick_tasks_and_detail(self):
         # 给 a1 写入运行中的步骤与固定偏移，避免测试期间混淆
@@ -2228,33 +2060,7 @@ class TuiPtyTest(unittest.TestCase):
         dur_pat = r"(?:\d+ 小时 \d{2} 分 \d{2} 秒|\d+ 分 \d{2} 秒|\d+ 秒)"
         rows_n, cols_n = 24, 100
         env_dict = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"TERM": "xterm-256color", "LC_ALL": "zh_CN.UTF-8", "AGY_LANG": "zh"})
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows_n, cols_n, 0, 0))
-
-        def _attach():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-
-        proc = subprocess.Popen(
-            [AGYCTL, "tui"], cwd=self.repo, env=env_dict,
-            stdin=slave, stdout=slave, stderr=slave,
-            close_fds=True, preexec_fn=_attach,
-        )
-        vt = VT(rows_n, cols_n)
-        dec = codecs.getincrementaldecoder("utf-8")("replace")
-
-        def pump(wait_s):
-            end = time.time() + wait_s
-            while time.time() < end:
-                r, _, _ = select.select([master], [], [], 0.03)
-                if r:
-                    try:
-                        chunk = os.read(master, 65536)
-                    except OSError:
-                        return
-                    if not chunk:
-                        return
-                    vt.feed(dec.decode(chunk))
+        p, vt, pump = self._open(["tui"], env_dict, rows_n, cols_n)
 
         def record_seq(extract_fn, seconds=5.0):
             total_seq = []
@@ -2298,69 +2104,45 @@ class TuiPtyTest(unittest.TestCase):
                     return t_v, s_v
             return None, None
 
-        try:
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "pty-live-1" in vt.text():
-                    break
-            t_tasks, s_tasks = record_steady(extract_tasks)
-            self.assertGreaterEqual(len(t_tasks), 4, f"tasks total seq too short: {t_tasks}")
-            self.assertEqual([b - a for a, b in zip(t_tasks, t_tasks[1:])], [1] * (len(t_tasks) - 1), f"tasks total jumped: {t_tasks}")
-            self.assertGreaterEqual(len(s_tasks), 4, f"tasks step seq too short: {s_tasks}")
-            self.assertEqual([b - a for a, b in zip(s_tasks, s_tasks[1:])], [1] * (len(s_tasks) - 1), f"tasks step jumped: {s_tasks}")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "pty-live-1" in vt.text():
+                break
+        t_tasks, s_tasks = record_steady(extract_tasks)
+        self.assertGreaterEqual(len(t_tasks), 4, f"tasks total seq too short: {t_tasks}")
+        self.assertEqual([b - a for a, b in zip(t_tasks, t_tasks[1:])], [1] * (len(t_tasks) - 1), f"tasks total jumped: {t_tasks}")
+        self.assertGreaterEqual(len(s_tasks), 4, f"tasks step seq too short: {s_tasks}")
+        self.assertEqual([b - a for a, b in zip(s_tasks, s_tasks[1:])], [1] * (len(s_tasks) - 1), f"tasks step jumped: {s_tasks}")
 
-            # 换选中项后「最近动作」跟着换（a2 start 较新排第 1 行，a1 排第 2 行）
-            self.assertIn("a2 最近动作", vt.text())
-            self.assertIn("beta_watch.py", vt.text())
-            os.write(master, b"\x1b[B")
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "a1 最近动作" in vt.text() and "pnpm gen" in vt.text():
-                    break
-            self.assertIn("a1 最近动作", vt.text())
-            self.assertIn("pnpm gen", vt.text())
+        # 换选中项后「最近动作」跟着换（a2 start 较新排第 1 行，a1 排第 2 行）
+        self.assertIn("a2 最近动作", vt.text())
+        self.assertIn("beta_watch.py", vt.text())
+        p.write(b"\x1b[B")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "a1 最近动作" in vt.text() and "pnpm gen" in vt.text():
+                break
+        self.assertIn("a1 最近动作", vt.text())
+        self.assertIn("pnpm gen", vt.text())
 
-            os.write(master, b"\r")
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "已经 " in vt.text():
-                    break
-            t_det, s_det = record_steady(extract_detail)
-            self.assertGreaterEqual(len(t_det), 4, f"detail total seq too short: {t_det}")
-            self.assertEqual([b - a for a, b in zip(t_det, t_det[1:])], [1] * (len(t_det) - 1), f"detail total jumped: {t_det}")
-            self.assertGreaterEqual(len(s_det), 4, f"detail step seq too short: {s_det}")
-            self.assertEqual([b - a for a, b in zip(s_det, s_det[1:])], [1] * (len(s_det) - 1), f"detail step jumped: {s_det}")
+        p.write(b"\r")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "已经 " in vt.text():
+                break
+        t_det, s_det = record_steady(extract_detail)
+        self.assertGreaterEqual(len(t_det), 4, f"detail total seq too short: {t_det}")
+        self.assertEqual([b - a for a, b in zip(t_det, t_det[1:])], [1] * (len(t_det) - 1), f"detail total jumped: {t_det}")
+        self.assertGreaterEqual(len(s_det), 4, f"detail step seq too short: {s_det}")
+        self.assertEqual([b - a for a, b in zip(s_det, s_det[1:])], [1] * (len(s_det) - 1), f"detail step jumped: {s_det}")
 
-            quit_deadline = time.time() + WAIT
-            os.write(master, b"\x1b")
-            while time.time() < quit_deadline and proc.poll() is None:
-                pump(0.2)
-                if "已经 " not in vt.text():
-                    break
-            try:
-                os.write(master, b"q")
-            except OSError:
-                pass
-            while time.time() < quit_deadline and proc.poll() is None:
-                pump(0.2)
-                if proc.poll() is None:
-                    try:
-                        os.write(master, b"q")
-                    except OSError:
-                        break
-            proc.wait(timeout=WAIT)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                try:
-                    proc.wait(timeout=WAIT)
-                except subprocess.TimeoutExpired:
-                    pass
-            os.close(slave)
-            os.close(master)
+        p.write(b"\x1b")
+        pump(0.5)
+        p.write(b"q")
+        self.assertEqual(p.wait(WAIT), 0)
 
     def test_pty_log_follow_pause_end(self):
         now = int(time.time())
@@ -2379,117 +2161,47 @@ class TuiPtyTest(unittest.TestCase):
                 }) + "\n")
         rows_n, cols_n = 24, 100
         env_dict = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"TERM": "xterm-256color", "LC_ALL": "zh_CN.UTF-8", "AGY_LANG": "zh"})
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows_n, cols_n, 0, 0))
+        p, vt, pump = self._open(["tui"], env_dict, rows_n, cols_n)
 
-        def _attach():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "pty-log-1" in vt.text():
+                break
+        p.write(b"l")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "自动追最新" in vt.text() and "step_35.py" in vt.text():
+                break
+        self.assertIn("自动追最新", vt.text())
+        self.assertIn("step_35.py", vt.text())
 
-        proc = subprocess.Popen(
-            [AGYCTL, "tui"], cwd=self.repo, env=env_dict,
-            stdin=slave, stdout=slave, stderr=slave,
-            close_fds=True, preexec_fn=_attach,
-        )
-        vt = VT(rows_n, cols_n)
-        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        p.write(b"\x1b[A")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "已暂停" in vt.text():
+                break
+        self.assertIn("已暂停", vt.text())
 
-        def pump(wait_s):
-            end = time.time() + wait_s
-            while time.time() < end:
-                r, _, _ = select.select([master], [], [], 0.03)
-                if r:
-                    try:
-                        chunk = os.read(master, 65536)
-                    except OSError:
-                        return
-                    if not chunk:
-                        return
-                    vt.feed(dec.decode(chunk))
+        p.write(b"\x1b[F")
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            pump(0.08)
+            if "自动追最新" in vt.text() and "step_35.py" in vt.text():
+                break
+        self.assertIn("自动追最新", vt.text())
+        self.assertIn("step_35.py", vt.text())
 
-        try:
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "pty-log-1" in vt.text():
-                    break
-            os.write(master, b"l")
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "自动追最新" in vt.text() and "step_35.py" in vt.text():
-                    break
-            self.assertIn("自动追最新", vt.text())
-            self.assertIn("step_35.py", vt.text())
-
-            os.write(master, b"\x1b[A")
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "已暂停" in vt.text():
-                    break
-            self.assertIn("已暂停", vt.text())
-
-            os.write(master, b"\x1b[F")
-            deadline = time.time() + WAIT
-            while time.time() < deadline:
-                pump(0.08)
-                if "自动追最新" in vt.text() and "step_35.py" in vt.text():
-                    break
-            self.assertIn("自动追最新", vt.text())
-            self.assertIn("step_35.py", vt.text())
-
-            quit_deadline = time.time() + WAIT
-            os.write(master, b"\x1b")
-            while time.time() < quit_deadline and proc.poll() is None:
-                pump(0.15)
-                if "自动追最新" not in vt.text():
-                    break
-            while time.time() < quit_deadline and proc.poll() is None:
-                try:
-                    os.write(master, b"q")
-                except OSError:
-                    break
-                pump(0.15)
-            proc.wait(timeout=WAIT)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                try:
-                    proc.wait(timeout=WAIT)
-                except subprocess.TimeoutExpired:
-                    pass
-            os.close(slave)
-            os.close(master)
-
-    def test_pty_custom_colors_and_reset_104(self):
-        # 256 色终端下能看到 init_color 改色序列和退出时的 OSC 104 还原序列
-        rc, out, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "zh"}, [(b"q", 0.2)]
-        )
-        self.assertEqual(rc, 0)
-        self.assertIn("\x1b]4;67;", out)
-        self.assertIn("\x1b]4;73;", out)
-        self.assertIn("\x1b]4;236;", out)
-        self.assertIn("\x1b]4;253;", out)
-        self.assertIn("\x1b]104;67;73;236;253\x07", out)
-        # NO_COLOR 与 8 色终端下两种序列都不出现
-        rc_nc, out_nc, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "NO_COLOR": "1", "AGY_LANG": "zh"}, [(b"q", 0.2)]
-        )
-        self.assertEqual(rc_nc, 0)
-        self.assertNotIn("\x1b]4;67;", out_nc)
-        self.assertNotIn("\x1b]104;", out_nc)
-        rc_8, out_8, _, _ = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm", "AGY_LANG": "zh"}, [(b"q", 0.2)]
-        )
-        self.assertEqual(rc_8, 0)
-        self.assertNotIn("\x1b]4;67;", out_8)
-        self.assertNotIn("\x1b]104;", out_8)
+        p.write(b"\x1b")
+        pump(0.5)
+        p.write(b"q")
+        self.assertEqual(p.wait(WAIT), 0)
 
     def test_tui_rejects_non_tty(self):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_LANG": "en"})
-        r = subprocess.run([AGYCTL, "tui"], cwd=self.repo, env=env, input="", capture_output=True, text=True, timeout=120)
+        r = subprocess.run([*helpers.script("agyctl"), "tui"], cwd=self.repo, env=env, input="", capture_output=True, text=True, timeout=120)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("interactive terminal", r.stderr)
 

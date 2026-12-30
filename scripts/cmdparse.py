@@ -2,6 +2,7 @@
 
 - 绝不保留环境变量赋值（含 $(...) 内嵌值），防止把口令写进 .steps 或显示到界面。
 - 先按引号与 $(...) 感知切分语句和管道，再剥离外壳、挑出最能代表实际动作的那一条命令。
+- agy 在 Windows 上用 PowerShell 跑命令，先换成对应的 Unix 写法（plain），后面只认一套。
 """
 import os
 import re
@@ -29,6 +30,49 @@ _GO_TEST_VAL_FLAGS = {
 _PNPM_VAL_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace-concurrency"}
 _INBOX_READ_CMDS = {"mv", "cat", "ls", "test", "[", "stat", "head", "tail", "sed", "grep", "echo", "wc"}
 _MULTI_SUFFIX_RE = re.compile(r"\s+\(\+(\d+)\)$")
+
+
+# PowerShell 的命令 → 做同一件事的 Unix 命令
+_PS_CMDS = {
+    "get-content": "cat", "gc": "cat", "type": "cat", "select-string": "grep", "sls": "grep", "findstr": "grep",
+    "get-childitem": "ls", "gci": "ls", "dir": "ls", "test-path": "test", "get-item": "stat", "gi": "stat", "resolve-path": "realpath",
+    "get-location": "pwd", "set-location": "cd", "push-location": "cd", "pop-location": "cd", "start-sleep": "sleep",
+    "select-object": "head", "select": "head", "out-string": "head", "out-host": "head", "format-table": "head", "format-list": "head",
+    "measure-object": "wc", "measure": "wc", "sort-object": "sort", "get-date": "date", "get-command": "which",
+    "write-output": "echo", "write-host": "echo", "move-item": "mv", "copy-item": "cp", "remove-item": "rm", "del": "rm", "new-item": "touch",
+}
+_PS_WORD_RE = re.compile(r"(?i)(^|[;|{(\n]\s*)(" + "|".join(map(re.escape, sorted(_PS_CMDS, key=len, reverse=True))) + r")(?=\s|$)")
+# 参数名去掉、值留着的；和连值一起去掉的
+_PS_FLAG_RE = re.compile(r"(?i)\s-(?:LiteralPath|Path|Destination|FilePath|Pattern|InputObject|Raw|Force|Recurse|Wait|SimpleMatch|ExpandProperty)\b(?!-)")
+_PS_PAIR_RE = re.compile(r"(?i)\s-(?:Encoding|TotalCount|First|Last|Skip|Tail|Context|ErrorAction|ItemType)\s+\S+")
+_QUOTED_OR_WORD_RE = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+")
+_WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:|\.{1,2})?\\?[\w .@()-]*(?:\\\w[\w .@()-]+)+\\?")
+
+
+def _slash_paths(m):
+    """路径里的反斜杠换成正斜杠；引号里不像路径的（正则、转义）不动。"""
+    w = m.group(0)
+    if w[0] in "\"'" and not (_WIN_PATH_RE.fullmatch(w[1:-1])):
+        return w
+    return w.replace("\\", "/") if '\\"' not in w else w
+
+
+def plain(cmd):
+    """PowerShell 写法 → 等价的 Unix 写法；本来就是 Unix 写法的不变。"""
+    s = _QUOTED_OR_WORD_RE.sub(_slash_paths, str(cmd or "").replace("\r\n", "\n"))
+    s = re.sub(r"\bif\s*\(\s*\$\?\s*\)\s*\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"(^|[;|{]\s*)&\s+(?=[\"'\w./])", r"\1", s)
+    s = re.sub(r"\d?>\s*\$null\b", "2>/dev/null", s)
+    found = _PS_WORD_RE.search(s)
+    if found:
+        s = _PS_WORD_RE.sub(lambda m: m.group(1) + _PS_CMDS[m.group(2).lower()], s)
+        s = _PS_FLAG_RE.sub("", _PS_PAIR_RE.sub("", s))
+    return s
+
+
+def _program(tok):
+    """程序名：去掉目录和 .exe、.cmd 这类后缀。"""
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", os.path.basename(_unquote(tok)), flags=re.I)
 
 
 def _advance_subst(s, i):
@@ -173,7 +217,7 @@ def _clean_arg_value(tok):
         return ""
     if "\n" in v:
         return ""
-    if v.startswith(("/", "~")) and "/" in v[1:]:
+    if (v.startswith(("/", "~")) or re.match(r"[A-Za-z]:/", v)) and "/" in v[1:]:
         base = os.path.basename(v.rstrip("/"))
         return base or ""
     return v
@@ -413,7 +457,7 @@ def _strip_loop_prefix(stmt):
 def _collect_candidates(cmd, is_heavy=False, depth=0):
     if depth > 4:
         return []
-    s = _strip_heredocs(str(cmd or "").strip())
+    s = _strip_heredocs(plain(cmd).strip())
     if not s:
         return []
     cands = []
@@ -438,7 +482,7 @@ def _collect_candidates(cmd, is_heavy=False, depth=0):
                 if tk in ("2>&1", ">&2", "1>&2") or tk.startswith((">", "<")):
                     i += 1
                     continue
-                b = os.path.basename(_unquote(tk))
+                b = _program(tk)
                 if b == "agy-heavy":
                     seg_heavy = True
                     i += 1
@@ -484,8 +528,14 @@ def _collect_candidates(cmd, is_heavy=False, depth=0):
                         else:
                             break
                     continue
+                inner = ""
                 if b in _SHELL_CMDS and i + 2 < len(toks) and _unquote(toks[i + 1]) in ("-c", "-lc", "-ec"):
                     inner = _unquote(toks[i + 2])
+                elif b.lower() in ("powershell", "pwsh", "cmd"):
+                    at = next((k for k in range(i + 1, len(toks) - 1) if toks[k].lower() in ("-command", "-c", "/c", "//c")), 0)
+                    inner = " ".join(toks[at + 1:]) if at else ""
+                    inner = _unquote(inner) if len(toks) == at + 2 else inner
+                if inner:
                     sub_cands = _collect_candidates(inner, is_heavy=seg_heavy, depth=depth + 1)
                     if sub_cands:
                         # sh -c 'a && b && c' 一次跑多条：挑主命令并附 (+N)
@@ -504,7 +554,7 @@ def _collect_candidates(cmd, is_heavy=False, depth=0):
             prog_raw = _unquote(toks[i])
             if prog_raw.startswith(("'", '"')) and (len(prog_raw) == 1 or prog_raw[-1] != prog_raw[0]):
                 prog_raw = prog_raw[1:].lstrip()
-            prog = os.path.basename(prog_raw)
+            prog = _program(prog_raw)
             if not prog or prog in _SKIP_CMDS or prog in ("...", "…"):
                 continue
             # 过滤非法的环境变量碎片、URL 碎片（旧记录截断）或含引号/等号/问号的非法命令名
@@ -587,7 +637,7 @@ _HARMLESS_REDIRECT_RE = re.compile(r"(?:&|\d)?>>?\s*/dev/null|\d?>&\d")
 
 def reads_only(cmd):
     """命令是不是肯定只读：每一段都是认得的只读命令，也没往文件里写。拿不准的一律算不是。"""
-    s = _HARMLESS_REDIRECT_RE.sub(" ", str(cmd or ""))
+    s = _HARMLESS_REDIRECT_RE.sub(" ", plain(cmd))
     if not s.strip() or any(x in s for x in ("$(", "`", "<<", "<(", ">(")):
         return False
     for seg in _split_top(s, ("&&", "||", ";", "|", "&", "\n")):
@@ -599,7 +649,7 @@ def reads_only(cmd):
             words.pop(0)
         if not words:
             return False
-        prog, rest = words[0].rsplit("/", 1)[-1], words[1:]
+        prog, rest = _program(words[0]), words[1:]
         if prog == "git":
             while rest and rest[0].startswith("-"):
                 rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]

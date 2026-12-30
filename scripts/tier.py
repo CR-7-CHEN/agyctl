@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gate  # noqa: E402
+import plat  # noqa: E402
 import rework  # noqa: E402
 import settings  # noqa: E402
 
@@ -41,7 +42,7 @@ def _quota():
         pass
     left = {}
     try:
-        r = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        r = plat.run_tool(["agy", "usage", "--json"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         for group in json.loads(r.stdout)["command"]["data"]["groups"]:
             for b in group["buckets"]:
                 if not b.get("disabled"):
@@ -166,4 +167,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

@@ -13,7 +13,7 @@ DEFAULT_FG_HEX = {
     "light": "#1f2328",
 }
 
-# 256 色编号；None 表示终端默认前景色（curses 里为 -1）
+# 256 色编号；None 表示终端默认前景色
 DARK_256 = {
     "normal": 253,
     "white": 231,
@@ -36,7 +36,7 @@ DARK_256 = {
     "btn_danger": 203,
 }
 
-# 设计稿原色覆盖（终端支持 init_color 时精准写入，不支持时回退到上面 256 色编号）
+# 设计稿原色覆盖：全屏界面用真彩色，命令行输出用上面的 256 色编号
 DARK_HEX_OVERRIDE = {
     "bar_conc": "#4983be",
     "bar_req": "#49a0a1",
@@ -129,38 +129,6 @@ def style_hex(style, theme="dark"):
     if code is None:
         return DEFAULT_FG_HEX["light" if is_light else "dark"]
     return xterm256_to_hex(code)
-
-
-def hex_to_curses_rgb(hex_str):
-    """把 #rrggbb 换算为 curses.init_color 的 0-1000 三元组（向上取整，确保换回来一致）。"""
-    s = str(hex_str or "").lstrip("#")
-    if len(s) != 6:
-        raise ValueError(f"invalid hex color: {hex_str!r}")
-    r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-    return tuple((c * 1000 + 254) // 255 for c in (r, g, b))
-
-
-def custom_colors_for_theme(theme="dark"):
-    """返回需要用 init_color 写入的原色清单：[(color_idx, r, g, b), ...]。"""
-    is_light = (theme == "light")
-    tbl = colors_256("light" if is_light else "dark")
-    overrides = LIGHT_HEX_OVERRIDE if is_light else DARK_HEX_OVERRIDE
-    by_idx = {}
-    for name, hx in overrides.items():
-        idx = tbl.get(name)
-        if idx is None:
-            continue
-        r, g, b = hex_to_curses_rgb(hx)
-        by_idx[int(idx)] = (int(idx), r, g, b)
-    return [by_idx[k] for k in sorted(by_idx)]
-
-
-def reset_colors_seq(changed_indices):
-    """返回还原改过颜色编号的 OSC 104 序列；没改过颜色时返回空串。"""
-    uniq = sorted({int(i) for i in (changed_indices or [])})
-    if not uniq:
-        return ""
-    return "\x1b]104;" + ";".join(str(i) for i in uniq) + "\x07"
 
 
 def ansi_palette(light=False):

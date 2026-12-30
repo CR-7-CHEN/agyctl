@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-zsh-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 和 zsh" />
-  <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.9 或更新" />
+  <img src="https://img.shields.io/badge/Windows-PowerShell-111827?style=for-the-badge" alt="Windows 和 PowerShell" />
+  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10 或更新" />
   <a href="https://github.com/kittors/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/kittors/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="测试状态" /></a>
   <a href="https://github.com/kittors/agyctl/releases"><img src="https://img.shields.io/github/v/release/kittors/agyctl?style=for-the-badge&label=Release&color=8b5cf6" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT 许可证" /></a>
@@ -35,6 +35,9 @@
 <p align="center">
   <img src="docs/images/tasks-zh.png" width="100%" alt="agyctl 任务列表：几个项目里正在跑的任务、最近一小时的走势，以及选中任务的最近动作" />
 </p>
+
+> [!NOTE]
+> 这是 [kittors/agyctl](https://github.com/kittors/agyctl) 的 Windows 移植版：原来的 zsh 脚本用 Python 重写，流程、设置和文件格式和原项目一样。macOS 请用原项目。移植版自己的问题不要提到原项目去。
 
 ## 这是什么
 
@@ -75,32 +78,31 @@ agyctl 由两部分组成：
 
 ## 环境要求
 
-- macOS 和 zsh，目前只在这个环境测过
-- git，以及 Python 3.9 或更新版本（只用标准库，不需要 `pip install`）
+- Windows 10 1809 或更新版本，在 Windows 11 上测过；全屏界面建议用 Windows Terminal
+- [Git for Windows](https://git-scm.com/download/win)，以及 Python 3.10 或更新版本。依赖只有一个 `psutil`，安装时会自动装上
 - [Antigravity 命令行](https://antigravity.google/docs/cli-overview)（`agy`），已经登录
 - Claude Code、Codex 或 Antigravity，用来当老板
 - 可选：`PATH` 里有 `codex` 或 `claude`，就能让它们出方案或审核。`claude` 要支持 `--safe-mode`（在 2.1.332 上验证过）
 
 ## 安装
 
-```bash
-git clone https://github.com/kittors/agyctl.git
-cd agyctl
-./install.sh
+在这个目录里运行：
+
+```powershell
+.\install.cmd
 ```
 
 安装时先选界面语言，然后会：
 
-- 把 `agyctl` 链接到 `~/.local/bin`
-- 把技能链接到 `~/.claude/skills/agy`、`~/.codex/skills/agy` 和 `~/.gemini/skills/agy`，没装的工具会跳过
-- 把走势图用的小字体放到 `~/Library/Fonts/agyctl-bars.ttf`
+- 在 `scripts/` 里生成 `agy-run.exe` 等命令，把 `agyctl.exe` 装到 `~/.local/bin`
+- 把技能目录联接（junction，不用管理员权限）到 `~/.claude/skills/agy`、`~/.codex/skills/agy` 和 `~/.gemini/skills/agy`，没装的工具会跳过
 - 告诉你有没有找到 `agy`、`codex` 和 `claude`
 
-要放链接的位置如果已经有别的东西，会原样保留。安装脚本不改你的终端配置，可以反复运行。
+要放东西的位置如果已经有别的文件，会原样保留。安装脚本不改你的 `PATH`，只告诉你该运行哪一行，可以反复运行。
 
-**更新。** 克隆下来的目录要留着，链接都指向它。在里面运行 `git pull` 就是更新。正在跑的任务不会停，它后面的环节（比如审核）会用新版本。
+**更新。** 这个目录要留着，装好的命令都指向它；挪了地方或换了 Python，重新运行一次 `install.cmd`。改了里面的文件马上生效。正在跑的任务不会停，它后面的环节（比如审核）会用新版本。
 
-**卸载。** 删掉这些链接、字体和 `~/.local/state/agy`。
+**卸载。** 联接用 `cmd /c rmdir "%USERPROFILE%\.claude\skills\agy"` 这样的命令删（另外两个一样）。不要用 `rm -rf` 或 `Remove-Item -Recurse`：它们可能顺着联接把项目目录里的文件删掉。再删掉 `~/.local/bin/agyctl.exe` 和 `~/.local/state/agy`。
 
 ## 快速上手
 
@@ -123,7 +125,7 @@ cd agyctl
 想先看看界面，可以在克隆下来的目录里打开演示数据。它不调用模型，也不碰你自己的任务记录：
 
 ```bash
-python3 -I docs/demo.py zh
+python docs/demo.py zh
 ```
 
 ## 界面
@@ -350,7 +352,7 @@ agyctl set easy-model gemini-4-neon-medium
 
 </details>
 
-只想给某个项目换角色或流程设置，就在 `.agy/config.zsh` 里写对应的变量，例如 `AGY_REVIEWER=codex`，变量名在 `agyctl help` 里。`mode`、`lang` 这类整机设置不能按项目改。更细的说明见[使用手册](references/manual.md)。
+只想给某个项目换角色或流程设置，就在 `.agy/config.zsh` 里写对应的变量，例如 `AGY_REVIEWER=codex`，变量名在 `agyctl help` 里；一行一个 `名=值`，不支持别的 zsh 语句。`mode`、`lang` 这类整机设置不能按项目改。更细的说明见[使用手册](references/manual.md)。
 
 ## 文件位置
 
@@ -384,7 +386,7 @@ agyctl set easy-model gemini-4-neon-medium
 
 <br/>
 
-`~/.local/bin` 不在 `PATH` 里。安装时会打印要加进 `~/.zshrc` 的那一行，加完重新开一个终端。
+`~/.local/bin` 不在 `PATH` 里。安装时会打印要在 PowerShell 里运行的那一行，运行完重新开一个终端。
 
 </details>
 
@@ -402,18 +404,7 @@ agyctl set easy-model gemini-4-neon-medium
 
 <br/>
 
-会话恢复后，它们会用原来的编号自己接着做。重新派活之前，先用 `agyctl` 看一眼。
-
-</details>
-
-<details>
-<summary>Antigravity 老是要我重新登录</summary>
-
-<br/>
-
-`agy` 和 Antigravity 桌面端共用 macOS 钥匙串里的同一条登录。好几个 `agy` 同时刷新时会抢着写，偶尔会把它弄丢。从 v0.2.1 起，agyctl 启动的任务改用 `agy` 自己另存的那份登录文件，不再写钥匙串。你什么都不用设置。
-
-agyctl 不会替你登录，也不读登录内容，只是打开 `agy` 自带的一个开关，剩下的都由 `agy` 自己做。那份文件失效了，或者桌面端换了账号，就和以前一样用钥匙串。你自己在终端里开的 `agy` 仍然用钥匙串。不想要的话，设 `AGY_OWN_LOGIN=0`。
+它们是单独运行的，不受影响，编号也不变。重新派活之前，先用 `agyctl` 看一眼。
 
 </details>
 
@@ -436,20 +427,11 @@ agyctl 不会替你登录，也不读登录内容，只是打开 `agy` 自带的
 </details>
 
 <details>
-<summary>走势图显示成方框或问号</summary>
+<summary>界面打不开，或者在 Git Bash 里只打印文字</summary>
 
 <br/>
 
-终端还没认到走势图的字体，退出终端重新打开就好。通过 SSH 登录，或者没装这个字体时，会改用普通的方块字符。
-
-</details>
-
-<details>
-<summary>能在 Linux 上用吗？</summary>
-
-<br/>
-
-还不行。脚本要用 zsh，还要用几个 macOS 自带的工具来看内存和进程。欢迎来提 PR。
+全屏界面要在 Windows 控制台里开：Windows Terminal、PowerShell 或 cmd 都行。老版本 Git Bash 自带的窗口不是控制台，会改成打印全机概览。
 
 </details>
 
@@ -462,7 +444,7 @@ agyctl 不会替你登录，也不读登录内容，只是打开 `agy` 自带的
 欢迎报告问题、提建议、提交代码，中英文都行。[CONTRIBUTING.md](CONTRIBUTING.md)（英文）写了怎么用演示数据看改动、怎么跑测试，以及代码都在哪。测试用的是假的 `agy`、`codex` 和 `claude`，不需要账号：
 
 ```bash
-sh tests/run.sh
+python tests/run.py
 ```
 
 ## 许可证

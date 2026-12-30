@@ -71,7 +71,7 @@ class SelfCheckTest(unittest.TestCase):
         self._setup(brief="# 任务\n`pkg/a_test.go`、`e2e/b.spec.ts` 要过。\n", steps=steps)
         text = self._prompt()
         self.assertIn("没见单独跑过的测试：b.spec.ts", text)
-        self.assertIn(os.path.join(self.state, "b.md"), text)
+        self.assertIn(helpers.plat.join(self.state, "b.md"), text)
         self.assertIn(self.base[:10], text)
         for held in ({"c": 75}, {"c": 0, "o": "这条命令没有执行（退出码 75）：上面是刚到的插话"}):
             self._setup(brief="# 任务\n`pkg/a_test.go` 要过。\n", steps=[*steps, {"i": "1", "e": 11, **held}])

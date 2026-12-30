@@ -4,7 +4,7 @@
 审核每多翻一次文件，就要把前面的内容再付一遍，所以把该看的一次给够：
 源码 diff 直接附上，小改动给全，大文件只附开头；测试、文档、生成物只列名。
 清单里标出每个文件在完整 diff 里的行段，要细看就按行段读。
-用法见 review.sh。"""
+用法见 review.exe。"""
 import argparse
 import os
 import re
@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
 import goal  # noqa: E402
 import lessons  # noqa: E402
+import plat  # noqa: E402
 import rework  # noqa: E402
 import selfcheck  # noqa: E402
 import session  # noqa: E402
@@ -164,7 +165,7 @@ def find_shots(root, state, batch, texts):
     shots, seen = [], set()
 
     def add(p):
-        real = os.path.normpath(p if os.path.isabs(p) else os.path.join(root, p))
+        real = os.path.normpath(p if os.path.isabs(p) else plat.join(root, p))
         if real not in seen and real.lower().endswith(IMG_EXT) and os.path.isfile(real):
             seen.add(real)
             shots.append(real)
@@ -173,9 +174,9 @@ def find_shots(root, state, batch, texts):
         for p in selfcheck.images(txt):
             add(p)
     for dname in (batch, f"{batch}-shots", "shots"):
-        for cur, _, files in os.walk(os.path.join(state, dname)):
+        for cur, _, files in os.walk(plat.join(state, dname)):
             for fn in sorted(files):
-                add(os.path.join(cur, fn))
+                add(plat.join(cur, fn))
             if len(shots) >= SHOTS_MAX:
                 break
     return shots[:SHOTS_MAX]
@@ -184,7 +185,7 @@ def find_shots(root, state, batch, texts):
 def ui_checklist(skill):
     """界面八问只在有截图时附上，免得审核去别处找这份清单。"""
     try:
-        with open(os.path.join(skill, "references", "review.md"), encoding="utf-8") as f:
+        with open(plat.join(skill, "references", "review.md"), encoding="utf-8") as f:
             return "## 界面八问" + f.read().split("## 界面八问", 1)[1].rstrip()
     except (OSError, IndexError):
         return ""
@@ -196,12 +197,12 @@ def cuts_block(state, batch):
     if not names:
         return ""
     return "\n---\n## 已经切到后面几批的\n这些要求挪到了后面，到那一批再查，这一批没做不算问题。\n" + "".join(
-        f"\n### {n}\n{read_limited(os.path.join(state, n + '.md'), 4000)}\n" for n in names)
+        f"\n### {n}\n{read_limited(plat.join(state, n + '.md'), 4000)}\n" for n in names)
 
 
 def ask_block(state, batch):
     """干活的留下来等用户点头的事：那部分没做不算问题。"""
-    text = read_limited(os.path.join(state, batch + ".ask.md"), 4000).strip()
+    text = read_limited(plat.join(state, batch + ".ask.md"), 4000).strip()
     return text and (
         "\n---\n## 等用户点头的\n这几件事按规定不能自己做，没做不算问题，不用写进「需要老板看」；"
         "只查它有没有绕过去偷偷做了，以及不受影响的部分做完没有。\n\n" + text)
@@ -221,21 +222,20 @@ def _settle(state, batch, code, runs):
     old, new = tell.notes(state, batch, code, runs) if code and runs else ([], [])
     if not old:
         return
-    inbox = os.path.join(state, batch + ".inbox.md")
-    os.remove(inbox)
+    inbox = plat.join(state, batch + ".inbox.md")
+    plat.remove(inbox)
     for path, some in ((inbox + ".seen", old), (inbox, new)):
         if some:
-            with open(path, "a", encoding="utf-8") as f:
-                f.write("\n" + "".join(some))
+            plat.append(path, "\n" + "".join(some))
 
 
 def told_block(state, batch, code, runs):
     """插话改过这一批的范围：审核不知道的话，会把照做的退回来。返工批连原来那批收到的一起带上。"""
     _settle(state, batch, code, runs)
-    rec = session.load(os.path.join(runs, code + ".rec")) if code and runs else {}
+    rec = session.load(plat.join(runs, code + ".rec")) if code and runs else {}
     root = rework.batch_of(state, batch)
     try:
-        files = [os.path.join(state, f) for f in os.listdir(state)
+        files = [plat.join(state, f) for f in os.listdir(state)
                  if f.endswith((".inbox.md.read", ".inbox.md.seen")) and rework.batch_of(state, f[:-14]) == root]
     except OSError:
         return ""
@@ -255,10 +255,10 @@ def told_block(state, batch, code, runs):
 
 def _same_group(src, group, runs):
     """插话的会话和派活的是不是一组：主会话、它的侧边聊天和子会话都算。插话里只写了编号的前 8 位。"""
-    folder = os.path.join(os.path.dirname(os.path.abspath(runs)), "sessions")
+    folder = plat.join(os.path.dirname(os.path.abspath(runs)), "sessions")
     if not group or not os.path.isdir(folder):
         return False
-    every = {sid: session.load(os.path.join(folder, sid)) for sid in os.listdir(folder)}
+    every = {sid: session.load(plat.join(folder, sid)) for sid in os.listdir(folder)}
     return any((s.get("host") or sid)[:8] in src.split() for sid, s in every.items() if s.get("group", sid) == group)
 
 
@@ -304,7 +304,7 @@ def lack_block(a):
 
 def build(a):
     brief, report = read_limited(a.brief, 20000), read_limited(a.out, 20000)
-    parts = [read_limited(os.path.join(a.skill, "references", "review-rules.md"), 12000)]
+    parts = [read_limited(plat.join(a.skill, "references", "review-rules.md"), 12000)]
     parts.append(f"\n---\n## 审核档位\n{a.tier}（{a.tier_reason}）")
     tidy = rework.TIDY_RE.search(rework.batch_of(a.state, a.batch))
     if goal.is_accept(rework.batch_of(a.state, a.batch)):
@@ -355,4 +355,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     main()

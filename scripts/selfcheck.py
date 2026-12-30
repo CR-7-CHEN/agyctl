@@ -5,11 +5,11 @@
 用例由老板或编排写在批次说明里，这里只拿它和步骤记录去对，不信干活的自己说达标。
 
 用法：
-  python3 -I selfcheck.py prompt <状态目录> <批次> <编号> <登记目录> <仓库> [<开工前的提交> [full|evidence]]
+  python selfcheck.py prompt <状态目录> <批次> <编号> <登记目录> <仓库> [<开工前的提交> [full|evidence]]
       打印给干活模型的自查说明；不用查就什么都不打印。evidence 只看缺不缺证据（自查关着时用）
-  python3 -I selfcheck.py brief <状态目录> <批次…>
+  python selfcheck.py brief <状态目录> <批次…>
       派活前检查说明写没写用例和真实环境验收，缺了每批打印一行
-  python3 -I selfcheck.py merge <自查前的结果.json> <结果.json> <退出码>
+  python selfcheck.py merge <自查前的结果.json> <结果.json> <退出码>
       自查没跑成就退回自查前的结果；打印这次自查用了多少 token
 """
 import json
@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
 import cmdparse  # noqa: E402
 import goal  # noqa: E402
+import plat  # noqa: E402
 import rework  # noqa: E402
 
 MAX_FOUND = 12
@@ -71,7 +72,7 @@ def _write(path, d):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(d, ensure_ascii=False))
-    os.replace(tmp, path)
+    plat.replace(tmp, path)
 
 
 def _rec(path):
@@ -89,7 +90,7 @@ def _cut(s, n=160):
 
 
 def report_of(d):
-    """结果里的汇报正文，和 agy-run.sh 写 out.md 时取的是同一段。"""
+    """结果里的汇报正文，和 agy-run.exe 写 out.md 时取的是同一段。"""
     last = (d.get("last_response") or "").strip()
     return last if len(last) >= 80 else (d.get("response") or "")
 
@@ -189,7 +190,7 @@ def _before_upgrade(path):
 
 def brief_gaps(state, batch):
     """派活前看说明缺什么。返工、续做、切出来的、清理和统一改小毛病的批，要求在别处，不查。"""
-    path = os.path.join(state, batch + ".md")
+    path = plat.join(state, batch + ".md")
     text = _read(path)
     if not text.strip() or rework.derived(state, batch, text) or _before_upgrade(path):
         return []
@@ -220,7 +221,7 @@ def _made_of(proof, steps, root, dirs):
     if steps and not any("agy-fork" in (s.get("d") or "") for s in steps) and not any(not s.get("tests") for s in after):
         out += [f"测试 {n} 在最后一次改代码之后没见跑过" for n in cmdparse.test_files(proof) if n not in ran]
     for p in images(proof):
-        spots = [p] if os.path.isabs(p) else [os.path.join(d, p) for d in dirs]
+        spots = [p] if os.path.isabs(p) else [plat.join(d, p) for d in dirs]
         # 只写了文件名、又不知道在哪个目录的，说不准，不冤枉它
         if (os.path.dirname(p) or len(dirs) > 1) and root and not any(os.path.exists(x) for x in spots):
             out.append(f"截图 {p} 不存在")
@@ -231,7 +232,7 @@ def _dirs(root, text):
     """仓库根目录，加上汇报和说明里写到的目录。"""
     out = [root] if root else []
     for x in re.findall(r"[\w@.~+-]*/[\w@.~+/-]*", text):
-        d = os.path.join(root, os.path.expanduser(x))
+        d = plat.join(root, os.path.expanduser(x))
         d = d if os.path.isdir(d) else os.path.dirname(d)
         if os.path.isdir(d) and d not in out:
             out.append(d)
@@ -366,15 +367,15 @@ def build_proof(brief_path, lack):
 
 def missing(state, batch, code, runs, root):
     """这一批现在还缺哪些证据。送审前拿它让干活的补，补过还缺的写进审核材料。"""
-    brief = _read(os.path.join(state, batch + ".md"))
-    moved = [c for n in rework.cuts(state, batch, fresh=False) for c in cases(_read(os.path.join(state, n + ".md")))]
-    return unproved(brief, report_of(_load(os.path.join(state, batch + ".json"))),
-                    load_steps(os.path.join(runs, code + ".steps")), root, moved)
+    brief = _read(plat.join(state, batch + ".md"))
+    moved = [c for n in rework.cuts(state, batch, fresh=False) for c in cases(_read(plat.join(state, n + ".md")))]
+    return unproved(brief, report_of(_load(plat.join(state, batch + ".json"))),
+                    load_steps(plat.join(runs, code + ".steps")), root, moved)
 
 
 def prompt(state, batch, code, runs, root, base="", mode="full"):
     """要不要自查、查什么。不用查返回空串。"""
-    rec = _rec(os.path.join(runs, code + ".rec"))
+    rec = _rec(plat.join(runs, code + ".rec"))
     if rec.get("over_budget") or rec.get("stopped") or not rec.get("conv"):
         return ""  # 已经超量被叫停、被手动停掉、没有会话可接
     chk = check.run_check(root, base, "", code, runs)
@@ -384,9 +385,9 @@ def prompt(state, batch, code, runs, root, base="", mode="full"):
         if not goal.is_accept(batch):
             return ""  # 没有改动，比如只是调查
         mode = "evidence"  # 总验收一处都不用改也要有证据
-    brief_path = os.path.join(state, batch + ".md")
-    steps = load_steps(os.path.join(runs, code + ".steps"))
-    brief, report = _read(brief_path), report_of(_load(os.path.join(state, batch + ".json")))
+    brief_path = plat.join(state, batch + ".md")
+    steps = load_steps(plat.join(runs, code + ".steps"))
+    brief, report = _read(brief_path), report_of(_load(plat.join(state, batch + ".json")))
     lack = missing(state, batch, code, runs, root)
     found = [] if mode == "evidence" else facts(chk) + unrun(brief, steps) + stale(steps) + gaps(report)
     if mode == "evidence" or (not found and chk.get("review_tier") == "fast"):
@@ -426,8 +427,8 @@ def main(argv):
         for b in argv[2:]:
             miss = brief_gaps(argv[1], b)
             if miss:
-                print(f"{os.path.join(argv[1], b + '.md')} 缺：{'、'.join(miss)}")
-        path = os.path.join(argv[1], "goal.md")
+                print(f"{plat.join(argv[1], b + '.md')} 缺：{'、'.join(miss)}")
+        path = plat.join(argv[1], "goal.md")
         need = goal.unlisted(argv[1], argv[2:])
         if need:
             print(need)
@@ -443,4 +444,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main(sys.argv[1:]))

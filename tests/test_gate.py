@@ -1,14 +1,15 @@
 """gate.py 单元测试与进程级场景测试（全程用 AGY_GATE_FAKE，不压机器）。"""
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests import helpers
+from tests.conpty import Pty
 
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import gate  # noqa: E402
@@ -17,24 +18,13 @@ import status  # noqa: E402
 
 GATE_PY = os.path.join(helpers.SCRIPTS_DIR, "gate.py")
 
-SAMPLE_VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
-Pages free:                                     4747.
-Pages active:                                 218653.
-Pages inactive:                               217350.
-Pages speculative:                               286.
-Pages throttled:                                   0.
-Pages wired down:                             218216.
-Pages occupied by compressor:                 337812.
-Pageouts:                                    1331437.
-Swapouts:                                    4103554.
-"""
 
 
 def write_json(path, obj):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f)
-    os.replace(tmp, path)
+    helpers.plat.replace(tmp, path)
 
 
 class GatePureTest(unittest.TestCase):
@@ -76,18 +66,27 @@ class GatePureTest(unittest.TestCase):
                 c = gate.caps(mode, ncpu, mem_gb)
                 self.assertEqual(c, {"heavy": exp_heavy, "forks": exp_forks})
 
-    def test_parse_vm_stat(self):
-        parsed = gate.parse_vm_stat(SAMPLE_VM_STAT)
-        self.assertEqual(parsed["page_size"], 16384)
-        uncomp = 4747 + 218653 + 217350 + 286
-        denom = uncomp + 337812
-        self.assertAlmostEqual(parsed["r"], uncomp / denom, places=6)
-        self.assertEqual(parsed["out_pages"], 1331437 + 4103554)
+    def test_machine_signals(self):
+        """真机信号：级别、余量都在范围内；内存不紧时写页面文件不算换页，紧了才算。"""
+        s = gate.sample(env={})
+        self.assertIn(s["level"], (1, 2, 4))
+        self.assertTrue(0.0 < s["r"] <= 1.0 and 0.0 <= s["load"] <= 1.0 and s["out_pages"] >= 0 and s["mem_gb"] > 0.5, s)
 
-        empty = gate.parse_vm_stat("Mach Virtual Memory Statistics: (page size of 4096 bytes)\n")
-        self.assertEqual(empty["page_size"], 4096)
-        self.assertIsNone(empty["r"])
-        self.assertEqual(empty["out_pages"], 0)
+        def state(avail, commit):
+            with mock.patch.object(helpers.plat, "_mem", return_value=mock.Mock(TotalPhys=100, AvailPhys=avail, TotalPageFile=100, AvailPageFile=commit)):
+                return helpers.plat.mem_state()
+
+        self.assertEqual(state(40, 60), (1, 1.0))
+        self.assertEqual(state(10, 60), (1, 0.4))
+        self.assertEqual([state(x, 60)[0] for x in (7, 5, 1)], [1, 2, 4])
+        self.assertEqual(state(40, 2)[0], 4, "能提交的内存见底，物理内存再多也申请不到")
+        tmp = helpers.make_temp_dir("agy-gate-sig-")
+        self.addCleanup(helpers.rmtree_safe, tmp)
+        for r, want in ((0.9, 0.0), (0.3, 8.0)):
+            fake = dict(s, level=1, r=r)
+            gate._atomic_write_json(os.path.join(tmp, ".swap"), {"t": 100.0, "pages": 0, "page_size": 4096, "rate": None})
+            with mock.patch.object(gate, "sample", return_value=dict(fake, out_pages=4096)):
+                self.assertEqual(gate._prepare_sample(tmp, 102.0, {})[1], want)
 
     def test_swap_rate(self):
         rate0, st0 = gate.sample_swap_rate(None, 100.0, 1000, 16384)
@@ -388,18 +387,7 @@ class GatePureTest(unittest.TestCase):
         self.assertFalse(gate.is_always_heavy(["python3", "-m", "unittest"]))
         self.assertFalse(gate.is_always_heavy(["python3", "-c", "print('go cargo make')"]))
 
-    def test_parse_time_output_and_cost_store(self):
-        sample_time = (
-            "        0.20 real         0.02 user         0.01 sys\n"
-            "            13467648  maximum resident set size\n"
-            "             6848968  peak memory footprint\n"
-        )
-        parsed = gate.parse_time_output(sample_time)
-        self.assertEqual(parsed, {"mem": 13467648, "cpu": 0.03, "wall": 0.20})
-        # 内存紧时常驻内存只剩零头，两个数取大的
-        self.assertEqual(gate.parse_time_output(sample_time.replace(" 6848968 ", " 906848968 "))["mem"], 906848968)
-        self.assertIsNone(gate.parse_time_output("no stats here"))
-
+    def test_cost_store(self):
         tmp = helpers.make_temp_dir("agy-cost-")
         self.addCleanup(helpers.rmtree_safe, tmp)
         # 坏 cost.json 当没有
@@ -464,14 +452,14 @@ class GateProcessTest(unittest.TestCase):
         return helpers.clean_env(self.home, extra=merged)
 
     def _enter(self, owner_pid, desc="job", solo=False, extra_env=None):
-        cmd = ["python3", "-I", GATE_PY, "enter", str(owner_pid)]
+        cmd = [*helpers.plat.py(GATE_PY), "enter", str(owner_pid)]
         if solo:
             cmd.append("--solo")
         cmd.append(desc)
         return subprocess.Popen(cmd, env=self._env(extra_env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def _leave(self, owner_pid):
-        subprocess.run(["python3", "-I", GATE_PY, "leave", str(owner_pid)], env=self._env(), check=True)
+        subprocess.run([*helpers.plat.py(GATE_PY), "leave", str(owner_pid)], env=self._env(), check=True)
 
     def _waiting(self, owner_pid, why):
         """等它写明在等这件事。机器忙时进程起得慢，固定睡一小会儿会读空。"""
@@ -591,20 +579,6 @@ class GateProcessTest(unittest.TestCase):
         out, err = p.communicate(timeout=120)
         self.assertNotEqual(p.returncode, 0)
         self.assertLess(p.returncode, 128)
-        self.assertIsNone(gate.ticket(ow.pid, home=self.home))
-
-    def test_scenario_6_term_while_waiting_cleans_ticket(self):
-        write_json(self.fake, {"level": 4, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
-        ow = self._spawn_owner()
-        p = self._enter(ow.pid, "wait-term")
-        self.procs.append(p)
-        deadline = time.time() + 120
-        while time.time() < deadline and gate.ticket(ow.pid, home=self.home) is None:
-            time.sleep(0.02)
-        self.assertIsNotNone(gate.ticket(ow.pid, home=self.home))
-        p.send_signal(signal.SIGTERM)
-        p.communicate(timeout=120)
-        self.assertEqual(p.returncode, 143)
         self.assertIsNone(gate.ticket(ow.pid, home=self.home))
 
     def test_scenario_7_solo_excludes_both_ways(self):
@@ -868,7 +842,7 @@ class GateProcessTest(unittest.TestCase):
         procs = []
         for ow in owners:
             p = subprocess.Popen(
-                ["python3", "-I", GATE_PY, "enter", str(ow.pid), "--root", self.home, "--", "python3", "mini.py"],
+                [*helpers.plat.py(GATE_PY), "enter", str(ow.pid), "--root", self.home, "--", "python3", "mini.py"],
                 env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.procs.append(p)
@@ -1053,7 +1027,7 @@ class GateProcessTest(unittest.TestCase):
         for idx, ow in enumerate(normals, start=1):
             helpers.write_rec(self.home, f"a1{idx}", {"kind": "agy", "batch": f"n{idx}"})
             pn = subprocess.Popen(
-                ["python3", "-I", GATE_PY, "enter", str(ow.pid), f"norm-{idx}"],
+                [*helpers.plat.py(GATE_PY), "enter", str(ow.pid), f"norm-{idx}"],
                 env=self._env({"AGY_CODE": f"a1{idx}"}), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.procs.append(pn)
@@ -1061,7 +1035,7 @@ class GateProcessTest(unittest.TestCase):
             self._arrived(ow.pid, lambda p=pn: p.poll() is not None)  # 排上队再起下一个，先后才固定
         ow_hi = self._spawn_owner()
         p_hi = subprocess.Popen(
-            ["python3", "-I", GATE_PY, "enter", str(ow_hi.pid), "high-job"],
+            [*helpers.plat.py(GATE_PY), "enter", str(ow_hi.pid), "high-job"],
             env=self._env({"AGY_CODE": "a5"}), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p_hi)
@@ -1138,9 +1112,7 @@ class GateProcessTest(unittest.TestCase):
         self.assertFalse(os.path.exists(cpu_path))
 
     def test_memory_of_running_job_counts_compressed_pages(self):
-        """内存按真实占用算：ps 的 rss 在内存紧时只剩零头，会把重活看成轻活。"""
-        from unittest import mock
-
+        """内存按用过的峰值算：工作集在内存紧时会被系统收走，只看它会把重活看成轻活。"""
         code = "import sys, time; x = bytearray(b'1') * (96 << 20); del x; print('ok', flush=True); time.sleep(900)"
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
@@ -1149,9 +1121,7 @@ class GateProcessTest(unittest.TestCase):
         mem = gate._snapshot_proc_trees([p.pid])[str(p.pid)][2]
         self.assertGreater(mem, 90 << 20)  # 已经释放了，用过的峰值也要算
         self.assertLess(mem, 400 << 20)
-        self.assertEqual(gate._peak_footprint([99999999]), 0)  # 刚退出的跳过
-        with mock.patch.object(gate.ctypes, "CDLL", side_effect=OSError):
-            self.assertIsNone(gate._peak_footprint([p.pid]))  # 读不到就当重活
+        self.assertEqual(helpers.plat.peak_mem([99999996]), 0)  # 刚退出的跳过
 
     def test_running_job_that_turns_out_light_is_tracked(self):
         hdir = gate.heavy_dir(self.home)
@@ -1211,7 +1181,6 @@ class GateProcessTest(unittest.TestCase):
         self.assertEqual(enter_third(90), [0])  # 在跑的两个其实很轻，放行
 
 
-HEAVY_SH = os.path.join(helpers.SCRIPTS_DIR, "heavy.sh")
 
 
 class HeavyShellIntegrationTest(unittest.TestCase):
@@ -1253,7 +1222,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
 
     def _run_heavy(self, args, extra_env=None, timeout=120):
         return subprocess.run(
-            ["zsh", HEAVY_SH, *args],
+            [*helpers.script("agy-heavy"), *args],
             env=self._env(extra_env),
             capture_output=True, text=True, timeout=timeout,
         )
@@ -1261,16 +1230,16 @@ class HeavyShellIntegrationTest(unittest.TestCase):
     def test_help_does_not_queue(self):
         """只看用法时马上返回：内存再紧也不排队（排队等久了，干活会话的缓存会失效）。"""
         write_json(self.fake, {"level": 4, "r": 0.05, "load": 0.9, "out_mb": 900.0, "cap": 1, "cooldown": 0})
-        r = subprocess.run(["zsh", HEAVY_SH, "--help"], env=self._env(), capture_output=True, text=True, timeout=120)
+        r = subprocess.run([*helpers.script("agy-heavy"), "--help"], env=self._env(), capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout[:3]), (0, "用法："), r.stdout + r.stderr)
 
     def test_heavy_three_jobs_cap_two_fifo(self):
-        log = os.path.join(self.home, "events.log")
+        log = helpers.plat.join(self.home, "events.log")
         procs = []
         for idx in range(3):
             cmd = self._together(log, idx, 2)
             p = subprocess.Popen(
-                ["zsh", HEAVY_SH, "sh", "-c", cmd],
+                [*helpers.script("agy-heavy"), "sh", "-c", cmd],
                 env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.procs.append(p)
@@ -1318,7 +1287,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
     def test_heavy_hands_over_unread_notes_first(self):
         """没看过的插话先送到面前，命令不跑；同一段只拦一次，不算进耗时，别的批的、套在里面的不拦。"""
         env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
-        ran = os.path.join(self.home, "ran")
+        ran = helpers.plat.join(self.home, "ran")
         cmd = ["sh", "-c", f"echo x >> {ran}; exit 3"]
         self._notes("b-1.inbox.md", "\n## 12-26 12:30 from terminal\n\n整套检查不用跑\n")
         r = self._run_heavy(cmd, {**env, "AGY_BATCH": "b-1-web"})
@@ -1353,32 +1322,27 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         log = os.path.join(self.home, "check.log")
         for path in (log, os.devnull):
             with open(path, "w", encoding="utf-8") as err:
-                r = subprocess.run(["zsh", HEAVY_SH, "sh", "-c", "echo 跑了; exit 3"], env=self._env(env), stdout=subprocess.PIPE, stderr=err, text=True, timeout=120)
+                r = subprocess.run([*helpers.script("agy-heavy"), "sh", "-c", "echo 跑了; exit 3"], env=self._env(env), stdout=subprocess.PIPE, stderr=err, text=True, timeout=120)
             self.assertEqual((r.returncode, r.stdout), (3, "跑了\n"), path)
             self.assertEqual(self._notes("b-1.inbox.md"), text, path)
             self.assertFalse(os.path.exists(box + ".seen"), path)
         self.assertEqual(self._notes("check.log"), "", "也不提醒")
-        master, slave = os.openpty()  # agy 跑命令接的是终端
-        try:
-            r = subprocess.run(["zsh", HEAVY_SH, "echo", "跑了"], env=self._env(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=slave, text=True, timeout=120)
-            shown = os.read(master, 65536).decode("utf-8")
-        finally:
-            os.close(slave)
-            os.close(master)
-        self.assertEqual((r.returncode, r.stdout), (75, ""))
-        self.assertIn("先提交", shown)
+        p = Pty([*helpers.script("agy-heavy"), "git", "--version"], env=self._env(env))  # 接着终端跑：有人看
+        self.addCleanup(p.close)
+        self.assertEqual(p.wait(120), 75, p.text)
+        self.assertIn("先提交", p.text)
         self.assertEqual(self._notes("b-1.inbox.md.seen"), text)
 
     def test_heavy_notes_that_come_while_queued_or_running(self):
-        env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
-        box = os.path.join(self.home, "b-1.inbox.md")
+        env = {"AGY_STATE_DIR": helpers.plat.slash(self.home), "AGY_BATCH": "b-1"}
+        box = helpers.plat.join(self.home, "b-1.inbox.md")
         r = self._run_heavy(["sh", "-c", f"echo 新的 > {box}; exit 4"], env)
         self.assertEqual(r.returncode, 4, "跑的时候来的只提醒，退出码不变")
         self.assertIn(f"来了新插话，接着做之前先看：{box}", r.stderr)
         self.assertTrue(os.path.exists(box), "还没给它看过，不能算送到")
         os.remove(box)
         write_json(self.fake, {"level": 4, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
-        p = subprocess.Popen(["zsh", HEAVY_SH, "echo", "跑了"], env=self._env(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p = subprocess.Popen([*helpers.script("agy-heavy"), "sh", "-c", "echo 跑了"], env=self._env(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
         deadline = time.time() + 120
         while time.time() < deadline and gate.ticket(p.pid, home=self.home) is None:
@@ -1400,7 +1364,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         write_json(self.fake, {"level": 4, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
         rec = helpers.write_rec(self.home, "a1", {"kind": "agy", "batch": "t1"})
         p = subprocess.Popen(
-            ["zsh", HEAVY_SH, "echo", "never"],
+            [*helpers.script("agy-heavy"), "sh", "-c", "echo never"],
             env=self._env({"AGY_CODE": "a1"}),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
@@ -1413,7 +1377,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(gate.ticket(p.pid, home=self.home))
         with open(rec, encoding="utf-8") as f:
             self.assertIn(f"wait=mem:{p.pid}", f.read())
-        p.send_signal(signal.SIGTERM)
+        helpers.kill_tree_like_host(p)
         p.communicate(timeout=120)
         self.assertIsNone(gate.ticket(p.pid, home=self.home))
 
@@ -1428,7 +1392,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             f.write("legacy-job")
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 1, "cooldown": 0})
         p = subprocess.Popen(
-            ["zsh", HEAVY_SH, "sh", "-c", "echo after-old"],
+            [*helpers.script("agy-heavy"), "sh", "-c", "echo after-old"],
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p)
@@ -1440,22 +1404,22 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertIn("after-old", out)
 
     def test_heavy_solo_and_nested(self):
-        log = os.path.join(self.home, "solo.log")
+        log = helpers.plat.join(self.home, "solo.log")
         # 正常任务在跑时，--solo 必须等
         p1 = subprocess.Popen(
-            ["zsh", HEAVY_SH, "sh", "-c", f'echo "S1" >> {log}; sleep 0.5; echo "E1" >> {log}'],
+            [*helpers.script("agy-heavy"), "sh", "-c", f'echo "S1" >> {log}; sleep 0.5; echo "E1" >> {log}'],
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p1)
         self._arrived(p1, log, "S1")
         p2 = subprocess.Popen(
-            ["zsh", HEAVY_SH, "--solo", "sh", "-c", f'echo "S2" >> {log}; sleep 0.4; echo "E2" >> {log}'],
+            [*helpers.script("agy-heavy"), "--solo", "sh", "-c", f'echo "S2" >> {log}; sleep 0.4; echo "E2" >> {log}'],
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p2)
         self._arrived(p2, log, "S2")
         # --solo 排队期间，嵌套 AGY_HEAVY_HELD=1 应直通；并且另起一个普通 heavy 要排在 --solo 后或前面
-        rn = self._run_heavy(["echo", "nested-ok"], extra_env={"AGY_HEAVY_HELD": "1"})
+        rn = self._run_heavy(["sh", "-c", "echo nested-ok"], extra_env={"AGY_HEAVY_HELD": "1"})
         self.assertEqual(rn.returncode, 0, rn.stdout + rn.stderr)
         self.assertIn("nested-ok", rn.stdout)
 
@@ -1471,12 +1435,12 @@ class HeavyShellIntegrationTest(unittest.TestCase):
     def test_heavy_e2e_five_concurrent(self):
         # 上限 5，同时提交 8 条：要出现 5 条同时在跑，全程不超过 5 条
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 5, "cooldown": 0})
-        log = os.path.join(self.home, "cap5.log")
+        log = helpers.plat.join(self.home, "cap5.log")
         procs = []
         for idx in range(8):
             cmd = self._together(log, idx, 5)
             p = subprocess.Popen(
-                ["zsh", HEAVY_SH, "sh", "-c", cmd],
+                [*helpers.script("agy-heavy"), "sh", "-c", cmd],
                 env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.procs.append(p)
@@ -1497,40 +1461,14 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertEqual(peak, 5)
 
     def test_heavy_pty_stdin_closed_and_pipe_preserved(self):
-        import pty
-        import select
-
-        # 伪终端里 heavy.sh cat 应立刻读到 EOF 结束
-        master, slave = pty.openpty()
-        try:
-            p = subprocess.Popen(
-                ["zsh", HEAVY_SH, "cat"],
-                stdin=slave, stdout=slave, stderr=slave,
-                env=self._env(), close_fds=True,
-            )
-            os.close(slave)
-            slave = -1
-            deadline = time.time() + 120
-            while p.poll() is None and time.time() < deadline:
-                rlist, _, _ = select.select([master], [], [], 0.1)
-                if rlist:
-                    try:
-                        os.read(master, 4096)
-                    except OSError:
-                        break
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-                self.fail("伪终端里 heavy.sh cat 阻塞未退出")
-            self.assertEqual(p.returncode, 0)
-        finally:
-            if slave >= 0:
-                os.close(slave)
-            os.close(master)
+        # 终端里 agy-heavy cat 应立刻读到 EOF 结束
+        p = Pty([*helpers.script("agy-heavy"), "cat"], env=self._env())
+        self.addCleanup(p.close)
+        self.assertEqual(p.wait(120), 0, p.text)
 
         # 管道输入照样传进去
         rp = subprocess.run(
-            ["zsh", HEAVY_SH, "cat"],
+            [*helpers.script("agy-heavy"), "cat"],
             input="hi\n", env=self._env(),
             capture_output=True, text=True, timeout=120,
         )
@@ -1558,14 +1496,14 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertEqual(r7.returncode, 7)
         r127 = self._run_heavy(["definitely_missing_cmd_98765"], extra_env={"AGY_ROOT": self.home})
         self.assertEqual(r127.returncode, 127)
-        r143 = self._run_heavy(["sh", "-c", "kill -TERM $$"], extra_env={"AGY_ROOT": self.home})
+        r143 = self._run_heavy(["sh", "-c", "exit 143"], extra_env={"AGY_ROOT": self.home})
         self.assertEqual(r143.returncode, 143)
         # 127 和 143 不应污染 cost.json
         cost_data = gate.load_cost(self.home)
         self.assertNotIn(gate.cost_key(self.home, ["definitely_missing_cmd_98765"]), cost_data)
-        self.assertNotIn(gate.cost_key(self.home, ["sh", "-c", "kill -TERM $$"]), cost_data)
+        self.assertNotIn(gate.cost_key(self.home, ["sh", "-c", "exit 143"]), cost_data)
 
-        # 有记录的小活在压力 2 + 独占任务在跑时也能立刻通过 heavy.sh 放行
+        # 有记录的小活在压力 2 + 独占任务在跑时也能立刻通过 agy-heavy 放行
         write_json(self.fake, {"level": 2, "r": 0.4, "load": 0.5, "out_mb": 0.0, "ncpu": 10, "cap": 1, "cooldown": 999})
         solo_ow = helpers.spawn_sleeper()
         self.procs.append(solo_ow)
@@ -1750,7 +1688,7 @@ print(json.dumps({
             merged.update(extra_env)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch],
+            [*helpers.script("agy-run"), batch],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -1817,7 +1755,7 @@ print(json.dumps({
             f.write("限流等待测试\n" + helpers.CASES)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.1", "AGY_GATE_POLL": "0.1", "FAKE_MODE": "ok"})
         p = subprocess.Popen(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "qw1"],
+            [*helpers.script("agy-run"), "qw1"],
             cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p)

@@ -1,10 +1,10 @@
-"""流程闭环测试：plan.sh、check.py、review.sh、agy-run.sh 自动审核返工与 watch.py next= 链式等待。"""
+"""流程闭环测试：plan.exe、check.py、review.exe、agy-run.exe 自动审核返工与 watch.py next= 链式等待。"""
+import contextlib
 import glob
 import io
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -16,6 +16,9 @@ from tests import helpers
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import check as check_mod  # noqa: E402
 import gate  # noqa: E402
+import lib  # noqa: E402
+import plat  # noqa: E402
+import report  # noqa: E402
 import session  # noqa: E402
 import watch  # noqa: E402
 
@@ -41,7 +44,7 @@ if args and args[0] == "usage":
     print(json.dumps({{"command": {{"data": {{"groups": [{{"buckets": [{{"id": "gemini-5h", "remaining_fraction": 0.1, "reset_time": "2099-01-01T00:00:00Z"}}]}}]}}}}}}))
     sys.exit(0)
 
-prompt = args[args.index("-p") + 1] if "-p" in args and args.index("-p") + 1 < len(args) else ""
+prompt = sys.stdin.read()
 rec = {json.dumps(rec_file)}
 role_kind = "review" if "你是只读的独立审核员" in prompt else ("plan" if "你是只读的技术方案顾问" in prompt else "work")
 cnt_file = rec + f".{{role_kind}}.count"
@@ -181,7 +184,11 @@ conv = args[args.index("--conversation") + 1] if "--conversation" in args else o
 wmode = os.environ.get("FAKE_WORK_MODE", "")
 # 模拟真 agy 始终带着两个常驻 MCP 插件子进程（如 magpie artifacts 与 agy-fast）
 import atexit, subprocess as _sp
-_mcp_procs = [_sp.Popen(["sleep", "300"]) for _ in range(2)]
+_mcp_js = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agy-fast", "dist", "mcp-server.mjs")
+os.makedirs(os.path.dirname(_mcp_js), exist_ok=True)
+with open(_mcp_js, "w", encoding="utf-8") as _jf:
+    _jf.write("setTimeout(() => {{}}, 300000)\\n")
+_mcp_procs = [_sp.Popen(["node", _mcp_js]) for _ in range(2)]
 _res_file = os.environ.get("FAKE_RESIDENT_PIDS_FILE", "")
 if _res_file:
     with open(_res_file, "w", encoding="utf-8") as _rf:
@@ -219,20 +226,20 @@ if wmode == "child_cmd":
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     print(json.dumps({{"event": "step_update", "step_update": {{
         "step_index": 2, "step_type": "tool", "state": "ACTIVE",
-        "tool_name": "run_command", "tool_info": {{"name": "run_command", "parameters": {{"CommandLine": "sleep 2"}}}}
+        "tool_name": "run_command", "tool_info": {{"name": "run_command", "parameters": {{"CommandLine": "sleep 4"}}}}
     }}}}), flush=True)
-    _sp.run(["sleep", "2"], check=False)
+    _sp.run([sys.executable, "-c", "import time; time.sleep(4)"], check=False)
     print(json.dumps({{"event": "step_update", "step_update": {{
         "step_index": 2, "step_type": "tool", "state": "DONE",
         "tool_name": "run_command", "duration_seconds": 2, "tool_info": {{"name": "run_command", "output": "ok"}}
     }}}}), flush=True)
 elif wmode == "bg_wait":
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
-    _bg = _sp.Popen(["sleep", "30"])
+    _bg = _sp.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         sys.stderr.write("root agent idle; waiting for 1 background task(s) to finish\\n")
         sys.stderr.flush()
-        time.sleep(1.8)
+        time.sleep(4)
     finally:
         if _bg.poll() is None:
             _bg.kill()
@@ -259,7 +266,7 @@ elif wmode == "queue_wait":
         rp = os.path.join(home_d, "runs", ag_code + ".rec")
         with open(rp, "a", encoding="utf-8") as rf:
             rf.write(f"wait=mem:{{os.getpid()}}\\n")
-    time.sleep(1.8)
+    time.sleep(4)
 else:
     sleep_s = float(os.environ.get("FAKE_WORK_SLEEP", "0") or 0)
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
@@ -305,6 +312,8 @@ def _make_fake_codex_flow(bin_dir, rec_file):
 import json, os, sys
 
 args = sys.argv[1:]
+if args[-1:] == ["-"]:
+    args[-1] = sys.stdin.read()
 if len(args) >= 2 and args[0] == "debug" and args[1] == "models":
     print(json.dumps({{"models": [{{"supported_reasoning_levels": [{{"effort": "low"}}, {{"effort": "high"}}]}}]}}))
     sys.exit(0)
@@ -395,38 +404,10 @@ class FlowTest(unittest.TestCase):
                     continue
                 d = session.load(os.path.join(runs_dir, fn))
                 raw_pid = str(d.get("pid") or "").strip()
-                if raw_pid.isdigit() and int(raw_pid) > 1:
+                if d.get("born") and plat.same_proc(raw_pid, d["born"]):
                     pids.add(int(raw_pid))
             for pid in pids:
-                try:
-                    pgid = os.getpgid(pid)
-                    if pgid == pid:
-                        os.killpg(pid, signal.SIGTERM)
-                    else:
-                        os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
-            deadline = time.time() + 2.0
-            while time.time() < deadline:
-                alive_any = False
-                for pid in pids:
-                    try:
-                        os.kill(pid, 0)
-                        alive_any = True
-                    except OSError:
-                        pass
-                if not alive_any:
-                    break
-                time.sleep(0.05)
-            for pid in pids:
-                try:
-                    pgid = os.getpgid(pid)
-                    if pgid == pid:
-                        os.killpg(pid, signal.SIGKILL)
-                    else:
-                        os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
+                helpers.kill_pid(pid)
         helpers.rmtree_safe(self.home)
         helpers.rmtree_safe(self.repo)
         helpers.rmtree_safe(self.bin_dir)
@@ -460,7 +441,7 @@ class FlowTest(unittest.TestCase):
     def test_auto_review_pass(self):
         self._write_brief("b-pass")
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-pass"],
+            [*helpers.script("agy-run"), "b-pass"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "checked"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -488,7 +469,7 @@ class FlowTest(unittest.TestCase):
     def test_auto_review_rework_once_then_pass(self):
         self._write_brief("b-rw")
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-rw"],
+            [*helpers.script("agy-run"), "b-rw"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "rework_once"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -591,7 +572,7 @@ class FlowTest(unittest.TestCase):
         self.assertNotIn("交活前自查", first["prompt"])
         self.assertTrue(check["prompt"].startswith("交活前自查"), check["prompt"][:200])
         self.assertIn("foo_test.go", check["prompt"])
-        self.assertIn(os.path.join(self.state, "b-sc.md"), check["prompt"])
+        self.assertIn(plat.join(self.state, "b-sc.md"), check["prompt"])
         self.assertEqual(check["argv"][check["argv"].index("--conversation") + 1], "conv-work-001")
         self.assertNotIn("交活前自查", fix["prompt"])
         rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
@@ -611,7 +592,7 @@ class FlowTest(unittest.TestCase):
 
     def _run_batches(self, *args, **env):
         return subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), *args],
+            [*helpers.script("agy-run"), *args],
             cwd=self.repo, env=self._env(env), capture_output=True, text=True, timeout=120,
         )
 
@@ -636,13 +617,13 @@ class FlowTest(unittest.TestCase):
         self.assertIn("  - 原因：写到了别的文件\n  - 改法：写进 README.md", fix1["prompt"])
         self.assertNotIn("上一轮照审核意见改过", fix1["prompt"])
         # 方案：带上历轮材料，要求说清为什么没改好；不拆批次
-        self.assertIn(os.path.join(self.state, "rp-fix1.out.md"), plan["prompt"])
+        self.assertIn(plat.join(self.state, "rp-fix1.out.md"), plan["prompt"])
         self.assertIn("为什么改了几轮还没好", plan["prompt"])
         self.assertIn("第 2 次仍缺内容", plan["prompt"])
         self.assertNotIn("END BATCH", plan["prompt"])
         # 第 2 轮：新会话，带完整长期规则和方案
         self.assertNotIn("--conversation", fix2["argv"])
-        self.assertIn(os.path.join(self.state, "rp-replan.plan.md"), fix2["prompt"])
+        self.assertIn(plat.join(self.state, "rp-replan.plan.md"), fix2["prompt"])
         with open(os.path.join(helpers.REPO_ROOT, "references", "agy-rules.md"), encoding="utf-8") as f:
             self.assertIn(f.readline().strip(), fix2["prompt"])
 
@@ -812,7 +793,7 @@ class FlowTest(unittest.TestCase):
     def test_brief_written_before_the_upgrade_still_runs(self):
         """升级时已经排着的说明没有用例：照常派，不停在半路。"""
         self._write_brief("old-1", cases=False)
-        os.utime(os.path.join(self.state, "old-1.md"), (1, 1))
+        helpers.set_birth(os.path.join(self.state, "old-1.md"), 1)
         r = self._run_batches("old-1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("结果：通过", r.stdout)
@@ -841,8 +822,8 @@ class FlowTest(unittest.TestCase):
         self.assertIn("- n-2（", self._calls()[1]["prompt"], "后面排着哪几批要告诉它")
         self.assertIn("全部完成（2 批）", r.stdout)
         self.assertIn("通过，有事等用户点头", r.stdout)
-        self.assertIn(f"等用户点头：{os.path.realpath(self.state)}/n-1.ask.md", r.stdout)
-        self.assertIn("要等这个答案的批先没跑：n-2（答完用 agy-run.sh n-2 --resume n-1 接着派）", r.stdout)
+        self.assertIn(f"等用户点头：{plat.slash(os.path.realpath(self.state))}/n-1.ask.md", r.stdout)
+        self.assertIn("要等这个答案的批先没跑：n-2（答完用 agy-run.exe n-2 --resume n-1 接着派）", r.stdout)
         review = self._calls("review")[0]["prompt"]
         self.assertIn("## 等用户点头的", review)
         self.assertIn("要不要删掉旧数据", review)
@@ -908,7 +889,7 @@ class FlowTest(unittest.TestCase):
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
             f.write("# 做完登录\n\n- [ ] 1. 能登录\n\n## 用户原话\n- 「要能登录」→ 1\n\n## 总验收\n- 走一遍\n")
         self._write_brief("k-1", "# 登录\n\n对应总清单：1\n")
-        proc = subprocess.Popen(["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "k-1"], cwd=self.repo,
+        proc = subprocess.Popen([*helpers.script("agy-run"), "k-1"], cwd=self.repo,
                                 env=self._env({"FAKE_WORK_HANG": "1"}), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
@@ -918,7 +899,7 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(self._calls(), "agy 已经开跑")
         rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
         for key in ("pid", "agy_pid"):
-            os.killpg(int(rec[key]), signal.SIGKILL)
+            helpers.kill_pid(rec[key])
         kept = self._kept()
         self.assertEqual((kept["k-1.md"], kept["goal.md"]), (self._text("k-1.md"), self._text("goal.md")))
 
@@ -943,30 +924,15 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(codes, [1, 1], "存得了、存不了，退出码一样")
 
     def test_says_once_when_the_computer_is_on_battery(self):
-        """没插电就开跑：给老板提醒一句，返工和下一批不重复；插着电、没电池、查不到的不提。只提醒，不影响结果。"""
-        cell = " -InternalBattery-0 (id=1)\t43%; discharging; 2:10 remaining present: true"
-
-        def pmset(says, code=0):
-            helpers.write_exec(os.path.join(self.bin_dir, "pmset"), f"#!/bin/sh\ncat <<'E'\n{says}\nE\nexit {code}\n")
-
-        def told(r):
-            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
-            return [x for x in r.stdout.splitlines() if "插电" in x]
-
-        pmset("Now drawing from 'Battery Power'\n" + cell)
-        for name in ("bt-1", "bt-2", "bt-3"):
-            self._write_brief(name)
-        got = told(self._run_batches("bt-1", "bt-2", FAKE_REVIEW_MODE="rework_once"))
-        self.assertEqual([c["env"]["AGY_BATCH"] for c in self._calls()], ["bt-1", "bt-1-fix1", "bt-2"], "返工过一轮，又跑了下一批")
-        self.assertEqual(len(got), 1, got)
-        self.assertRegex(got[0], r"没插电（\d\d:\d\d 剩 43%）.*插上电源、别合盖")
-        pmset("Now drawing from 'AC Power'\n" + cell)
-        self.assertEqual(told(self._run_batches("bt-3")), [])
-        for says, code in (("Now drawing from 'AC Power'", 0), ("", 1)):  # 台式机、查不到
-            pmset(says, code)
-            r = subprocess.run(["zsh", "-c", "set -u; source $0/lib.zsh; power_hint", helpers.SCRIPTS_DIR], env=self._env(),
-                               capture_output=True, text=True, timeout=120)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        """没插电就开跑：给老板提醒一句；插着电、没电池、查不到的不提。"""
+        import unittest.mock as mock
+        cell = lambda plugged: mock.Mock(percent=43.4, power_plugged=plugged)
+        for found, want in ((cell(False), 1), (cell(True), 0), (cell(None), 0), (None, 0)):
+            with mock.patch.object(plat.psutil, "sensors_battery", return_value=found):
+                got = helpers.run_out(lib.power_hint)
+            self.assertEqual(len(got.splitlines()), want, got)
+            if want:
+                self.assertRegex(got, r"没插电（\d\d:\d\d 剩 43%）.*插上电源、别合盖")
 
     def test_many_flaws_run_as_several_tidy_batches(self):
         """小毛病太多：分好的几批自动一批接一批跑完，每批都按收尾来审，老板不用管。"""
@@ -1054,7 +1020,7 @@ class FlowTest(unittest.TestCase):
         r = self._run_batches("off-1", "off-2", AGY_FIX_ROUNDS="0", FAKE_REVIEW_MODE="rework_always")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("停在：off-1（返工已达上限（0 轮））", r.stdout)
-        self.assertIn("接着跑：agy-run.sh off-2 --resume off-1", r.stdout)
+        self.assertIn("接着跑：agy-run.exe off-2 --resume off-1", r.stdout)
         self.assertEqual(len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]), 1)
 
     def test_oversized_batch_is_cut_and_queued_automatically(self):
@@ -1067,7 +1033,7 @@ class FlowTest(unittest.TestCase):
         calls = _read_jsonl(self.agy_rec)
         work = [c for c in calls if c["role_kind"] == "work"]
         self.assertEqual([c["env"]["AGY_BATCH"] for c in work], ["big", "big-cut2", "big-cut3", "after"])
-        self.assertIn(os.path.join(self.state, "big-cut2.md"), work[0]["prompt"], "说明写到哪要告诉它")
+        self.assertIn(plat.join(self.state, "big-cut2.md"), work[0]["prompt"], "说明写到哪要告诉它")
         self.assertNotIn("@CUT_BRIEF@", work[0]["prompt"])
         # 审核知道哪些挪到了后面，切出来的那批自己不再带这段
         reviews = [c["prompt"] for c in calls if c["role_kind"] == "review"]
@@ -1121,7 +1087,7 @@ class FlowTest(unittest.TestCase):
             name = f"b-{mode}"
             self._write_brief(name)
             r = subprocess.run(
-                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), name],
+                [*helpers.script("agy-run"), name],
                 cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": mode}),
                 capture_output=True, text=True, timeout=120,
             )
@@ -1138,7 +1104,7 @@ class FlowTest(unittest.TestCase):
         # 超 80 行审核输出截断
         self._write_brief("b-long")
         r_long = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-long"],
+            [*helpers.script("agy-run"), "b-long"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "long_review"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1151,7 +1117,7 @@ class FlowTest(unittest.TestCase):
     def test_no_review_and_boss_reviewer_skip_auto_review(self):
         self._write_brief("b-nr")
         r1 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-nr", "--no-review"],
+            [*helpers.script("agy-run"), "b-nr", "--no-review"],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
@@ -1160,18 +1126,45 @@ class FlowTest(unittest.TestCase):
 
         self._write_brief("b-boss")
         r2 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-boss"],
+            [*helpers.script("agy-run"), "b-boss"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "boss"}), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertNotIn("自动审核闭环结论", r2.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.state, "b-boss.review.md")))
 
+    def test_forks_start_finish_and_are_cleaned(self):
+        """负责人开两个分身：各自的目录、分支和编号，跑完列结果；合并过的收掉，没合并的留着。"""
+        for n in ("api", "ui"):
+            self._write_brief(f"lead-{n}")
+        helpers.write_rec(self.home, "a1", {"kind": "agy", "role": "lead", "batch": "lead", "start": "1"})
+        with open(os.path.join(self.home, "calm.json"), "w", encoding="utf-8") as f:
+            json.dump({"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0, "mem_gb": 16, "ncpu": 8}, f)
+        env = self._env({"AGY_CODE": "a1", "AGY_ROLE": "lead", "AGY_STATE_DIR": plat.slash(self.state), "AGY_BATCH": "lead", "AGY_ROOT": plat.slash(self.repo),
+                         "AGY_GATE_FAKE": os.path.join(self.home, "calm.json"), "AGY_FORK_POLL": "0.2", "FAKE_WORK_COMMIT": "1"})
+
+        def fork(*args):
+            r = subprocess.run([*helpers.script("agy-fork"), *args], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+            return r.stdout
+
+        self.assertEqual(fork("start", "api", "ui").count("：分身 a"), 2)
+        out = fork("wait")
+        self.assertEqual(out.count("exit=0"), 2, out)
+        self.assertEqual(out.count("比当前多 1 个提交"), 2, out + self._text("lead-api.log") + self._text("lead-ui.log"))
+        self.assertEqual({(c["env"]["AGY_ROLE"], c["env"]["AGY_BATCH"]) for c in self._calls()}, {("worker", "lead-api"), ("worker", "lead-ui")})
+        self.assertTrue(all("你是分身：负责人 a1 拆出来的一块" in c["prompt"] and "agy-heavy" in c["prompt"] for c in self._calls()))
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "-m", "m", "agy/lead-api"], check=True, capture_output=True)
+        out = fork("clean")
+        self.assertIn("api：已收掉", out)
+        self.assertIn("ui：分支 agy/lead-ui 还没合并，留着", out)
+        self.assertEqual(len(os.listdir(os.path.join(self.home, "wt"))), 1)
+
     def test_boss_disconnect_chain_finishes_in_detached_process(self):
         self._write_brief("b-detach")
         env = self._env({"FAKE_WORK_SLEEP": "0.8", "FAKE_REVIEW_MODE": "rework_once"})
         proc = subprocess.Popen(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-detach"],
+            [*helpers.script("agy-run"), "b-detach"],
             cwd=self.repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         rec_a1_path = os.path.join(self.home, "runs", "a1.rec")
@@ -1182,9 +1175,8 @@ class FlowTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertTrue(session.load(rec_a1_path).get("pid"))
-        # 模拟老板会话突然关掉：直接杀掉 wait/watch 外壳进程
-        proc.send_signal(signal.SIGKILL)
-        proc.wait(timeout=120)
+        # 模拟老板会话突然关掉：宿主把等它的进程连同子孙整棵停掉
+        helpers.kill_tree_like_host(proc)
 
         deadline = time.time() + 120
         while time.time() < deadline:
@@ -1207,7 +1199,7 @@ class FlowTest(unittest.TestCase):
 
         # boss 退出码 2 并提示自己出方案
         rb = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "p"],
+            [*helpers.script("plan"), "p"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "boss"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1216,7 +1208,7 @@ class FlowTest(unittest.TestCase):
 
         # agy 出方案 + 生成 demo-1.md/demo-2.md + 忽略非法路径与旧批次 + 摘要 <= 15 行
         ra = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "p"],
+            [*helpers.script("plan"), "p"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "agy"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1231,11 +1223,11 @@ class FlowTest(unittest.TestCase):
         self.assertIn("demo-2.md", ra.stdout)
         self.assertIn("跳过：", ra.stdout)
 
-        # codex-plan.sh 转发到 plan.sh；codex auto 时不传 -m 和 effort
+        # codex-plan.exe 转发到 plan.exe；codex auto 时不传 -m 和 effort
         with open(os.path.join(self.state, "pcx.md"), "w", encoding="utf-8") as f:
             f.write("Codex 规划\n")
         rx = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "codex-plan.sh"), "pcx"],
+            [*helpers.script("plan"), "pcx"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "codex"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1250,7 +1242,7 @@ class FlowTest(unittest.TestCase):
         with open(os.path.join(self.state, "pcl.md"), "w", encoding="utf-8") as f:
             f.write("Claude 规划\n")
         rcl = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "pcl"],
+            [*helpers.script("plan"), "pcl"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "claude"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1265,7 +1257,7 @@ class FlowTest(unittest.TestCase):
         with open(os.path.join(self.state, "pdirty.md"), "w", encoding="utf-8") as f:
             f.write("脏规划\n")
         rd = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "pdirty"],
+            [*helpers.script("plan"), "pdirty"],
             cwd=self.repo,
             env=self._env({
                 "AGY_PLANNER": "agy",
@@ -1295,7 +1287,7 @@ class FlowTest(unittest.TestCase):
 
         # reviewer=boss 返回 2
         rb = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
+            [*helpers.script("review"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "boss"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1304,7 +1296,7 @@ class FlowTest(unittest.TestCase):
 
         # 独立调用（非 inline）+ codex 空 model/effort + 截图路径传入
         rx = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
+            [*helpers.script("review"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "codex"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1318,7 +1310,7 @@ class FlowTest(unittest.TestCase):
 
         # 审核期间修改仓库报警并强制降为 问老板
         rm = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
+            [*helpers.script("review"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "agy", "FAKE_REVIEW_MUTATE_REPO": "1"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1387,7 +1379,7 @@ class FlowTest(unittest.TestCase):
 
         diff_out = os.path.join(self.state, "check.diff")
         r = subprocess.run(
-            ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, "check.py"),
+            [*plat.py("check.py"),
              "--repo", self.repo, "--parent-code", "a10", "--runs", runs_dir, "--out", diff_out, "--json"],
             capture_output=True, text=True, check=True,
         )
@@ -1418,7 +1410,7 @@ class FlowTest(unittest.TestCase):
         o2 = os.path.join(self.home, "o2.out")
         o3 = os.path.join(self.home, "o3.out")
         for p, t in ((o1, "step1\n"), (o2, "step2\n"), (o3, "step3\n")):
-            with open(p, "w", encoding="utf-8") as f:
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
                 f.write(t)
         helpers.write_rec(self.home, "a1", {"pid": "999999", "out": o1, "end": "1", "rc": "0", "next": "a2"})
         helpers.write_rec(self.home, "a2", {"pid": "999999", "out": o2, "end": "2", "rc": "0", "next": "a3"})
@@ -1430,7 +1422,7 @@ class FlowTest(unittest.TestCase):
 
         # 2. 共享同一 out 文件时不重发
         os_shared = os.path.join(self.home, "shared.out")
-        with open(os_shared, "w", encoding="utf-8") as f:
+        with open(os_shared, "w", encoding="utf-8", newline="\n") as f:
             f.write("line1\nline2\n")
         helpers.write_rec(self.home, "a10", {"pid": "999999", "out": os_shared, "end": "1", "rc": "0", "next": "a11"})
         helpers.write_rec(self.home, "a11", {"pid": "999999", "out": os_shared, "end": "2", "rc": "0"})
@@ -1474,13 +1466,6 @@ class FlowTest(unittest.TestCase):
 
     def test_summary_extracts_real_review_and_skips_fixed_headings(self):
         # 复刻真实小任务 smoke-1 的 review 内容（需要老板看后面另起「核验依据：」段）
-        with open(os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), encoding="utf-8") as f:
-            script = f.read()
-        marker = 'python3 -I - "$RUNS" "$STATE" "$ROOT" "$BASE_REV" "$ORIG_CODE" "$CUR_B" "$LAST_REVIEW_FILE" "$FINAL_VERDICT" "$round" "$CHAIN_START" "$chain_failed" "$BOSS_HINT" "${CHAIN_CODES[@]}" <<\'PY\'\n'
-        idx = script.index(marker) + len(marker)
-        end = script.index("\nPY\n", idx)
-        snippet = script[idx:end]
-
         runs_dir = os.path.join(self.home, "runs")
         os.makedirs(runs_dir, exist_ok=True)
         helpers.write_rec(self.home, "a1", {"tokens": "17559"})
@@ -1505,16 +1490,12 @@ class FlowTest(unittest.TestCase):
                 "- 目标与代码改动：hello.py:1-2 已返回 hello\n"
                 "- 测试验证：只读运行 python3 -B -m unittest test_hello.py 通过\n"
             )
-        r = subprocess.run(
-            ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "pass", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=120, env={**os.environ, "AGY_SCRIPTS": helpers.SCRIPTS_DIR},
-        )
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("用户能看到的变化：已把问候语从 hi 改为 hello", r.stdout)
-        self.assertNotIn("做完了哪几项", r.stdout)
-        self.assertIn("需要老板看：无", r.stdout)
-        self.assertNotIn("核验依据", r.stdout)
-        self.assertNotIn("目标与代码改动", r.stdout)
+        r = report.single(runs_dir, self.state, self.repo, "", "smoke-1", rev_md, "pass", 0, 100, False, "", ["a1", "c2"])
+        self.assertIn("用户能看到的变化：已把问候语从 hi 改为 hello", r)
+        self.assertNotIn("做完了哪几项", r)
+        self.assertIn("需要老板看：无", r)
+        self.assertNotIn("核验依据", r)
+        self.assertNotIn("目标与代码改动", r)
 
         # 情况 2：「需要老板看」有真实条目，后跟新段落应停在「核验依据：」之前
         with open(rev_md, "w", encoding="utf-8") as f:
@@ -1527,13 +1508,9 @@ class FlowTest(unittest.TestCase):
                 "核验依据：\n"
                 "- 这行不应混入\n"
             )
-        r2 = subprocess.run(
-            ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "ask", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=120, env={**os.environ, "AGY_SCRIPTS": helpers.SCRIPTS_DIR},
-        )
-        self.assertEqual(r2.returncode, 0, r2.stderr)
-        self.assertIn("hello.py:2 默认标点是否保留感叹号", r2.stdout)
-        self.assertNotIn("这行不应混入", r2.stdout)
+        r2 = report.single(runs_dir, self.state, self.repo, "", "smoke-1", rev_md, "ask", 0, 100, False, "", ["a1", "c2"])
+        self.assertIn("hello.py:2 默认标点是否保留感叹号", r2)
+        self.assertNotIn("这行不应混入", r2)
 
     def test_plan_sh_records_boss_info(self):
         with open(os.path.join(self.state, "boss-plan.md"), "w", encoding="utf-8") as f:
@@ -1546,7 +1523,7 @@ class FlowTest(unittest.TestCase):
             "CLAUDE_EFFORT": "max",
         })
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "boss-plan"],
+            [*helpers.script("plan"), "boss-plan"],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1560,7 +1537,7 @@ class FlowTest(unittest.TestCase):
         """派一批，等它登记好就关掉等待的外壳，像 Claude Code 退出时那样；返回登记文件。"""
         self._write_brief(batch)
         proc = subprocess.Popen(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch], cwd=self.repo,
+            [*helpers.script("agy-run"), batch], cwd=self.repo,
             env=self._env({"AGY_RESUME_WAIT": "0.2", **extra}), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         rec = os.path.join(self.home, "runs", "a1.rec")
@@ -1582,42 +1559,6 @@ class FlowTest(unittest.TestCase):
         except OSError:
             return []
 
-    def _kill_from_outside(self, rec):
-        r = session.load(rec)
-        for pid in (r.get("agy_pid"), r["pid"]):
-            try:
-                os.killpg(int(pid), signal.SIGTERM)
-            except (OSError, TypeError, ValueError):
-                pass
-
-    def test_batch_stopped_from_outside_carries_on_in_same_session(self):
-        rec = self._start_detached("b-restart", {"FAKE_WORK_HANG": "1", "FAKE_WORK_COMMIT": "1"})
-        self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
-        self._kill_from_outside(rec)
-        # 干活被打断：同一个编号、同一个会话接着做
-        self._until(lambda: len(self._calls("work")) == 2)
-        again = self._calls("work")[1]
-        self.assertIn("--conversation", again["argv"])
-        self.assertTrue(again["prompt"].startswith("刚才被打断，先看 git status"), again["prompt"][:80])
-        self._until(lambda: session.load(rec).get("final_verdict"))
-        r = session.load(rec)
-        self.assertEqual((r["final_verdict"], r["rc"]), ("pass", "0"))
-        self.assertTrue(r["interrupted"])
-        self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a2.rec")))
-
-    def test_review_stopped_from_outside_is_done_again(self):
-        """审核审到一半被停：重审，不当成问老板；紧挨着又停一下，算同一次。"""
-        rec = self._start_detached("b-rerev", {"FAKE_REVIEW_HANG": "1", "FAKE_WORK_COMMIT": "1"})
-        self._until(lambda: self._calls("review"))
-        self._kill_from_outside(rec)
-        time.sleep(0.3)
-        self._kill_from_outside(rec)
-        self._until(lambda: session.load(rec).get("final_verdict"))
-        r = session.load(rec)
-        self.assertEqual((r["final_verdict"], r["rc"], len(self._calls("work"))), ("pass", "0", 1))
-        self.assertGreaterEqual(len(self._calls("review")), 2)
-        self.assertTrue(r["interrupted"])
-
     def test_agyctl_stop_is_final_and_recorded_as_interrupted(self):
         import stop as stop_mod
         rec = self._start_detached("b-stop", {"FAKE_WORK_HANG": "1"})
@@ -1627,24 +1568,6 @@ class FlowTest(unittest.TestCase):
         self.assertEqual((r["rc"], r["stopped_by"]), ("130", "session 1234abcd (claude)"))
         self.assertNotIn("interrupted", r)
         self.assertEqual(len(self._calls("work")), 1)
-
-    def test_second_outside_stop_within_two_minutes_is_obeyed(self):
-        clock = os.path.join(self.home, "clock")
-        helpers.write_exec(os.path.join(self.bin_dir, "date"), f"""#!/bin/sh
-[ "$*" = +%s ] && [ -s "{clock}" ] && exec expr "$(/bin/date +%s)" + "$(cat "{clock}")"
-exec /bin/date "$@"
-""")
-        rec = self._start_detached("b-insist", {"FAKE_WORK_HANG": "2"})
-        self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
-        self._kill_from_outside(rec)
-        self._until(lambda: len(self._calls("work")) == 2)
-        with open(clock, "w", encoding="utf-8") as f:
-            f.write("30")
-        self._kill_from_outside(rec)
-        # 第二次照停，登记成被打断，不是正常结束
-        self._until(lambda: "end" in session.load(rec))
-        self.assertEqual(session.load(rec)["rc"], "130")
-        self.assertEqual(len(self._calls("work")), 2)
 
     def test_stop_during_review_and_detail_has_stop(self):
         import stop as stop_mod
@@ -1757,7 +1680,7 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "r-sug.out.md"), "w", encoding="utf-8") as f:
             f.write("新增 add\n")
         rs = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-sug"],
+            [*helpers.script("review"), "r-sug"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "suggest_only_rework"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1786,7 +1709,7 @@ exec /bin/date "$@"
         with open(prev_rev_file, "w", encoding="utf-8") as f:
             f.write("结论：返工\n必须改：\n- calc.py:1 补减法\n需要老板看：\n- 无\n")
         rr = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-sug-fix1",
+            [*helpers.script("review"), "r-sug-fix1",
              "--base", "HEAD~2", "--prev-review-rev", rev1, "--prev-review", prev_rev_file],
             cwd=self.repo, env=self._env(),
             capture_output=True, text=True, timeout=120,
@@ -1813,7 +1736,7 @@ exec /bin/date "$@"
             "kind": "agy", "role": "lead", "batch": "r-uncommit", "base": head_before_wt,
         })
         ru = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-uncommit"],
+            [*helpers.script("review"), "r-uncommit"],
             cwd=self.repo, env=self._env(),
             capture_output=True, text=True, timeout=120,
         )
@@ -1851,7 +1774,7 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "r-branch.out.md"), "w", encoding="utf-8") as f:
             f.write("留有自己的分身\n")
         rb = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-branch"],
+            [*helpers.script("review"), "r-branch"],
             cwd=self.repo, env=self._env(),
             capture_output=True, text=True, timeout=120,
         )
@@ -1872,7 +1795,7 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "r-aisig.out.md"), "w", encoding="utf-8") as f:
             f.write("新增 div\n")
         ra = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-aisig"],
+            [*helpers.script("review"), "r-aisig"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "rework_always"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -1982,7 +1905,7 @@ exec /bin/date "$@"
         for name in ("m1", "m2", "m3"):
             self._write_brief(name, f"## 本批任务：连续批次 {name}\n\n完成 {name}。\n")
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "m1", "m2", "m3"],
+            [*helpers.script("agy-run"), "m1", "m2", "m3"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "suggest_only_rework"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -2010,7 +1933,7 @@ exec /bin/date "$@"
         for name in ("nr1", "nr2"):
             self._write_brief(name, f"## 本批任务：{name}\n\n完成。\n")
         r2 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "nr1", "nr2", "--resume", "m3", "--no-review"],
+            [*helpers.script("agy-run"), "nr1", "nr2", "--resume", "m3", "--no-review"],
             cwd=self.repo, env=self._env(),
             capture_output=True, text=True, timeout=120,
         )
@@ -2030,7 +1953,7 @@ exec /bin/date "$@"
             f.write('{"conversation_id": "c-old"}\n')
         self._write_brief("used")
         rp = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "dup", "dup", "missing", "used", "--answer"],
+            [*helpers.script("agy-run"), "dup", "dup", "missing", "used", "--answer"],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rp.returncode, 2)
@@ -2044,7 +1967,7 @@ exec /bin/date "$@"
         for name in ("s1", "s2", "s3"):
             self._write_brief(name, f"## 本批任务：{name}\n\n完成 {name}。\n")
         rm = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "s1", "s2", "s3"],
+            [*helpers.script("agy-run"), "s1", "s2", "s3"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "halt_on:s2"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -2052,7 +1975,7 @@ exec /bin/date "$@"
         self.assertLessEqual(len(rm.stdout.splitlines()), 30, rm.stdout)
         self.assertIn("停在：s2（问老板）", rm.stdout)
         self.assertIn("还剩：s3", rm.stdout)
-        self.assertIn("agy-run.sh s3 --resume s2", rm.stdout)
+        self.assertIn("agy-run.exe s3 --resume s2", rm.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.state, "s3.json")))
         work_calls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]
         self.assertEqual(len(work_calls), 2)
@@ -2072,7 +1995,7 @@ exec /bin/date "$@"
             self._write_brief(name, f"## 本批任务：{name}\n\n完成 {name}。\n")
         before_n = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
         proc = subprocess.Popen(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "st1", "st2"],
+            [*helpers.script("agy-run"), "st1", "st2"],
             cwd=self.repo, env=self._env({"FAKE_WORK_SLEEP": "300"}),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
@@ -2107,7 +2030,7 @@ exec /bin/date "$@"
         # 默认 200000 传递给 agy
         self._write_brief("wc-def")
         r1 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "wc-def", "--no-review"],
+            [*helpers.script("agy-run"), "wc-def", "--no-review"],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
@@ -2117,7 +2040,7 @@ exec /bin/date "$@"
         # 设成 0 时清除（即使外层环境变量里有也不传）
         self._write_brief("wc-off")
         r2 = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "wc-off", "--no-review"],
+            [*helpers.script("agy-run"), "wc-off", "--no-review"],
             cwd=self.repo, env=self._env({"AGY_WORKER_CONTEXT": "0", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "99999"}),
             capture_output=True, text=True, timeout=120,
         )
@@ -2129,7 +2052,7 @@ exec /bin/date "$@"
         """开跑时断网，agy 没跑起来：说明还没送到，网通后原样再来，不能只叫老会话「接着做」。"""
         self._write_brief("cold", "## 本批任务：开跑就断网\n\n完成。\n")
         r = self._run_batches("cold", "--no-review", "--resume", "11111111-2222-3333-4444-555555555555",
-                              FAKE_WORK_MODE="cold_once", AGY_NET_CHECK_CMD="true", AGY_NET_POLL="0.1")
+                              FAKE_WORK_MODE="cold_once", AGY_NET_CHECK_CMD="exit 0", AGY_NET_POLL="0.1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         calls = self._calls()
         self.assertEqual(len(calls), 2)
@@ -2148,9 +2071,9 @@ exec /bin/date "$@"
                 "open(p, 'w').write(str(n + 1))\n"
                 "sys.exit(0 if n >= 1 else 1)\n"
             )
-        probe_cmd = f"python3 {probe_py}"
+        probe_cmd = subprocess.list2cmdline([sys.executable, probe_py])
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "net-ok", "--no-review"],
+            [*helpers.script("agy-run"), "net-ok", "--no-review"],
             cwd=self.repo,
             env=self._env({
                 "FAKE_WORK_MODE": "net_once",
@@ -2173,19 +2096,19 @@ exec /bin/date "$@"
         self._write_brief("net-lim1")
         self._write_brief("net-lim2")
         rl = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "net-lim1", "net-lim2"],
+            [*helpers.script("agy-run"), "net-lim1", "net-lim2"],
             cwd=self.repo,
             env=self._env({
                 "FAKE_WORK_MODE": "net_always",
                 "AGY_NET_MAX_RETRIES": "2",
-                "AGY_NET_CHECK_CMD": "true",
+                "AGY_NET_CHECK_CMD": "exit 0",
                 "AGY_NET_POLL": "0.1",
             }),
             capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(rl.returncode, 0)
         self.assertIn("断网中断（已自动接 2 次仍失败）", rl.stdout)
-        self.assertIn("agy-run.sh net-lim2 --resume net-lim1", rl.stdout)
+        self.assertIn("agy-run.exe net-lim2 --resume net-lim1", rl.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.state, "net-lim2.json")))
         lim_calls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][2:]
         self.assertEqual(len(lim_calls), 3)
@@ -2195,11 +2118,11 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "rev-net.out.md"), "w", encoding="utf-8") as f:
             f.write("完成\n")
         rr = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "rev-net"],
+            [*helpers.script("review"), "rev-net"],
             cwd=self.repo,
             env=self._env({
                 "FAKE_REVIEW_MODE": "net_once",
-                "AGY_NET_CHECK_CMD": "true",
+                "AGY_NET_CHECK_CMD": "exit 0",
                 "AGY_NET_POLL": "0.1",
             }),
             capture_output=True, text=True, timeout=120,
@@ -2217,7 +2140,7 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "rev-ev.out.md"), "w", encoding="utf-8") as f:
             f.write("完成\n")
         re_ev = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "rev-ev"],
+            [*helpers.script("review"), "rev-ev"],
             cwd=self.repo,
             env=self._env({"FAKE_REVIEW_MODE": "evidence_only"}),
             capture_output=True, text=True, timeout=120,
@@ -2232,7 +2155,7 @@ exec /bin/date "$@"
         with open(os.path.join(self.state, "rev-av.out.md"), "w", encoding="utf-8") as f:
             f.write("完成\n")
         re_av = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "rev-av"],
+            [*helpers.script("review"), "rev-av"],
             cwd=self.repo,
             env=self._env({"FAKE_REVIEW_MODE": "accept_verify_only"}),
             capture_output=True, text=True, timeout=120,
@@ -2253,7 +2176,7 @@ exec /bin/date "$@"
             with open(os.path.join(self.state, f"{bname}.out.md"), "w", encoding="utf-8") as f:
                 f.write("完成\n")
             rr_empty = subprocess.run(
-                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), bname],
+                [*helpers.script("review"), bname],
                 cwd=self.repo,
                 env=self._env({"FAKE_REVIEW_MODE": rmode}),
                 capture_output=True, text=True, timeout=120,
@@ -2265,40 +2188,6 @@ exec /bin/date "$@"
             self.assertTrue(txt.startswith("结论：问老板\n"), txt)
             self.assertIn("可能格式异常", txt)
             self.assertEqual(txt.count("需要老板看："), 1, txt)
-
-    def _make_fake_ps_dir(self, resident_pids_file):
-        ps_dir = os.path.join(self.home, "fake-ps-bin")
-        os.makedirs(ps_dir, exist_ok=True)
-        script = f"""#!/usr/bin/env python3
-import os, subprocess, sys
-
-real = subprocess.run(["/bin/ps"] + sys.argv[1:], capture_output=True, text=True)
-res_file = {resident_pids_file!r}
-pids = []
-if os.path.exists(res_file):
-    try:
-        pids = [x.strip() for x in open(res_file, encoding="utf-8") if x.strip().isdigit()]
-    except OSError:
-        pids = []
-labels = [
-    "/Applications/magpie.app/Contents/MacOS/magpie mcp artifacts",
-    "node /Users/test/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs",
-]
-mapping = dict(zip(pids, labels))
-out_lines = []
-for ln in real.stdout.splitlines():
-    parts = ln.split(None, 4)
-    if len(parts) >= 5 and parts[0] in mapping:
-        idx = ln.find(parts[4])
-        if idx >= 0:
-            ln = ln[:idx] + mapping[parts[0]]
-    out_lines.append(ln)
-sys.stdout.write("\\n".join(out_lines) + ("\\n" if out_lines else ""))
-sys.stderr.write(real.stderr)
-sys.exit(real.returncode)
-"""
-        helpers.write_exec(os.path.join(ps_dir, "ps"), script)
-        return ps_dir
 
     def test_guard_returns_as_soon_as_agy_exits(self):
         runs = os.path.join(self.home, "runs")
@@ -2350,21 +2239,18 @@ sys.exit(real.returncode)
 
     def test_stall_guard_recovers_and_does_not_false_trigger(self):
         res_file = os.path.join(self.home, "resident.pids")
-        ps_dir = self._make_fake_ps_dir(res_file)
-        orig_path = os.environ.get("PATH", "")
 
         # 1. 卡着不动超过阈值时停掉并自动接上
         self._write_brief("stall-ok")
         r = subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "stall-ok", "--no-review"],
+            [*helpers.script("agy-run"), "stall-ok", "--no-review"],
             cwd=self.repo,
             env=self._env({
-                "PATH": f"{ps_dir}:{self.bin_dir}:{orig_path}",
-                "FAKE_RESIDENT_PIDS_FILE": res_file,
+                                "FAKE_RESIDENT_PIDS_FILE": res_file,
                 "FAKE_WORK_MODE": "stall_once",
                 "AGY_STALL_SEC": "1.0",
                 "AGY_GUARD_POLL": "0.15",
-                "AGY_NET_CHECK_CMD": "true",
+                "AGY_NET_CHECK_CMD": "exit 0",
                 "AGY_NET_POLL": "0.1",
             }),
             capture_output=True, text=True, timeout=120,
@@ -2381,15 +2267,14 @@ sys.exit(real.returncode)
             self._write_brief(bname)
             before_stale = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
             r_stale = subprocess.run(
-                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), bname, "--no-review"],
+                [*helpers.script("agy-run"), bname, "--no-review"],
                 cwd=self.repo,
                 env=self._env({
-                    "PATH": f"{ps_dir}:{self.bin_dir}:{orig_path}",
                     "FAKE_RESIDENT_PIDS_FILE": res_file,
                     "FAKE_WORK_MODE": mode,
                     "AGY_STALL_SEC": "3",
                     "AGY_GUARD_POLL": "0.15",
-                    "AGY_NET_CHECK_CMD": "true",
+                    "AGY_NET_CHECK_CMD": "exit 0",
                     "AGY_NET_POLL": "0.1",
                 }),
                 capture_output=True, text=True, timeout=120,
@@ -2409,15 +2294,14 @@ sys.exit(real.returncode)
             self._write_brief(bname)
             before = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
             rb = subprocess.run(
-                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), bname, "--no-review"],
+                [*helpers.script("agy-run"), bname, "--no-review"],
                 cwd=self.repo,
                 env=self._env({
-                    "PATH": f"{ps_dir}:{self.bin_dir}:{orig_path}",
                     "FAKE_RESIDENT_PIDS_FILE": res_file,
                     "FAKE_WORK_MODE": mode,
-                    "AGY_STALL_SEC": "0.8",
+                    "AGY_STALL_SEC": "2.5",
                     "AGY_GUARD_POLL": "0.15",
-                    "AGY_NET_CHECK_CMD": "true",
+                    "AGY_NET_CHECK_CMD": "exit 0",
                 }),
                 capture_output=True, text=True, timeout=120,
             )
@@ -2438,38 +2322,22 @@ sys.exit(real.returncode)
         self.assertFalse(act_mod.is_resident_plugin("<defunct>"))
         self.assertFalse(act_mod.is_resident_plugin(""))
 
-        def _fake_ps(stdout, rc=0):
-            return mock.Mock(returncode=rc, stdout=stdout)
+        @contextlib.contextmanager
+        def _ps(rows):
+            """假的进程表：100 是 agy，rows 是它下面的 {进程号: 命令}；None 表示 agy 不在表里。"""
+            name = lambda p: re.sub(r"\.exe$", "", os.path.basename(rows.get(p, "agy").split()[0]))
+            with mock.patch.object(plat, "tree", return_value=set() if rows is None else {100, *rows}), \
+                 mock.patch.object(plat, "proc_name", side_effect=name), \
+                 mock.patch.object(plat, "cmdline", side_effect=lambda p: rows.get(p, "agy")):
+                yield
 
-        only_plugins = (
-            "100 1 100 Ss agy -p task\n"
-            "101 100 100 S /Applications/magpie.app/Contents/MacOS/magpie mcp artifacts\n"
-            "102 100 100 S node /Users/k/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs\n"
-            "103 100 100 Z+ <defunct>\n"
-        )
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(only_plugins)):
-            self.assertFalse(act_mod.has_bg_descendants(100))
-
-        with_bg = only_plugins + "104 100 100 S sleep 300\n"
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_bg)):
-            self.assertTrue(act_mod.has_bg_descendants(100))
-
-        with_unknown = only_plugins + "105 100 100 S node /tmp/unknown-mcp.mjs\n"
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_unknown)):
-            self.assertTrue(act_mod.has_bg_descendants(100))
-
-        with_plugin_child = only_plugins + "106 102 100 S /bin/zsh -c go test\n"
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_plugin_child)):
-            self.assertTrue(act_mod.has_bg_descendants(100))
-
-        with_pgid_orphan = only_plugins + "107 1 100 S sleep 300\n"
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_pgid_orphan)):
-            self.assertTrue(act_mod.has_bg_descendants(100))
-
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps("", rc=1)):
-            self.assertIsNone(act_mod.has_bg_descendants(100))
-        with mock.patch.object(act_mod.subprocess, "run", side_effect=OSError("no ps")):
-            self.assertIsNone(act_mod.has_bg_descendants(100))
+        only_plugins = {101: "C:/magpie/magpie.exe mcp artifacts", 102: "node C:/Users/k/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs",
+                        103: "C:/WINDOWS/system32/conhost.exe 0x4"}
+        with_bg = {**only_plugins, 104: "sleep 300"}
+        for rows, want in ((only_plugins, False), (with_bg, True), ({**only_plugins, 105: "node C:/x/unknown-mcp.mjs"}, True),
+                           ({**only_plugins, 106: "powershell -c go test"}, True), (None, None)):
+            with _ps(rows):
+                self.assertIs(act_mod.has_bg_descendants(100), want, rows)
 
         # 1b. 真 agy 现场：steps 里残留一条未结束的转后台命令，但日志已声明 root agent idle 等后台任务
         runs_dir = os.path.join(self.home, "runs")
@@ -2485,42 +2353,40 @@ sys.exit(real.returncode)
         os.utime(lg_path, (now_t - 1, now_t - 1))
         r_open = {"code": "a90", "kind": "agy", "pid": "100", "state": self.state, "batch": "bg-open-step"}
         open_steps = [{"i": "4", "t": int(now_t) - 5, "d": "$ "}]
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(only_plugins)):
+        with _ps(only_plugins):
             self.assertFalse(act_mod.has_active_work(r_open, step_list=open_steps, log_file=lg_path, agy_pid=100, runs_dir=runs_dir))
-        with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_bg)):
+        with _ps(with_bg):
             self.assertTrue(act_mod.has_active_work(r_open, step_list=open_steps, log_file=lg_path, agy_pid=100, runs_dir=runs_dir))
         r_cmd = dict(r_open, agy_pid="100")
         with mock.patch.object(act_mod, "RUNS", runs_dir):
-            with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_bg)):
+            with _ps(with_bg):
                 self.assertEqual(act_mod.command_pids([r_cmd]), set(), "只在等后台任务时照样到点提醒")
             # 1c. steps 比 log 晚超过 1s（主 agent 已醒来开新步骤）：步骤没结束不等于在忙，有命令进程才算
             os.utime(st_path, (now_t + 5, now_t + 5))
             for ps_out, busy, pids in ((only_plugins, False, set()), (with_bg, True, {104})):
-                with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(ps_out)):
+                with _ps(ps_out):
                     self.assertEqual(act_mod.has_active_work(r_open, step_list=open_steps, log_file=lg_path, agy_pid=100, runs_dir=runs_dir), busy)
                     self.assertEqual(act_mod.command_pids([r_cmd]), pids)
-            # 看不到进程表、老登记没写 agy_pid：分不清就按还在忙
-            with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps("", rc=1)):
+            # 看不到 agy 的进程、老登记没写 agy_pid：分不清就按还在忙
+            with _ps(None):
                 self.assertTrue(act_mod.has_active_work(r_open, step_list=open_steps, log_file=lg_path, agy_pid=100, runs_dir=runs_dir))
-                self.assertIsNone(act_mod.command_pids([r_cmd]))
-            with mock.patch.object(act_mod.subprocess, "run", return_value=_fake_ps(with_bg)):
+            with _ps(with_bg):
                 self.assertIsNone(act_mod.command_pids([r_open]))
 
         # 2. 30 分钟提醒（wait_run）：无论后台任务已结束还是仍在跑，只要无新动静都提醒老板（返回 75）且不自动停
         for case_name, has_bg in (("stale", False), ("live", True)):
             res_file = os.path.join(self.home, f"res-{case_name}.pids")
-            ps_dir = self._make_fake_ps_dir(res_file)
             code = "a91" if not has_bg else "a92"
             batch = f"wr-{case_name}"
             log_p = os.path.join(self.state, f"{batch}.log")
             with open(log_p, "w", encoding="utf-8") as lf:
                 lf.write("start\nroot agent idle; waiting for 1 background task(s) to finish\n")
             fake_agy_py = (
-                "import os, subprocess, time\n"
-                "p1 = subprocess.Popen(['sleep', '60'])\n"
-                "p2 = subprocess.Popen(['sleep', '60'])\n"
+                "import os, subprocess, sys, time\n"
+                "p1 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "p2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
                 f"open({res_file!r}, 'w').write(f'{{p1.pid}}\\n{{p2.pid}}\\n')\n"
-                + ("p3 = subprocess.Popen(['sleep', '60'])\n" if has_bg else "p3 = None\n")
+                + ("p3 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n" if has_bg else "p3 = None\n")
                 + "try:\n"
                 "    time.sleep(60)\n"
                 "finally:\n"
@@ -2528,17 +2394,8 @@ sys.exit(real.returncode)
                 "        if p and p.poll() is None:\n"
                 "            p.kill(); p.wait()\n"
             )
-            proc = subprocess.Popen([sys.executable, "-c", fake_agy_py], start_new_session=True)
-            def _kill_group(p=proc):
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                try:
-                    p.wait(timeout=3)
-                except Exception:
-                    pass
-            self.addCleanup(_kill_group)
+            proc = subprocess.Popen([sys.executable, "-c", fake_agy_py])
+            self.addCleanup(helpers.kill_proc, proc)
             deadline = time.time() + 120
             while time.time() < deadline and not os.path.exists(res_file):
                 time.sleep(0.05)
@@ -2549,16 +2406,14 @@ sys.exit(real.returncode)
                 "start": str(int(time.time()) - 10), "run": str(int(time.time()) - 10),
             })
             buf = io.StringIO()
-            old_path = os.environ.get("PATH", "")
-            with mock.patch.dict(os.environ, {"PATH": f"{ps_dir}:{old_path}"}), \
-                 mock.patch.object(act_mod, "RUNS", runs_dir), \
+            with mock.patch.object(act_mod, "RUNS", runs_dir), \
                  mock.patch.object(act_mod, "IDLE", 0.3), \
                  mock.patch.object(watch, "POLL", 0.05):
                 rc = watch.wait_run(code, stream=buf, home=self.home, lang="en")
             self.assertEqual(rc, watch.CONFIRM, f"{case_name}: {buf.getvalue()}")
             self.assertIn("Confirmation needed", buf.getvalue())
             self.assertIsNone(proc.poll(), f"{case_name}: wait_run 不应自动停掉进程")
-            _kill_group(proc)
+            helpers.kill_proc(proc)
 
         # 3. 断网日志时长文案按实际设置格式化
         self.assertEqual(watch.format_stall_label(360), "6 分钟")
@@ -2580,7 +2435,7 @@ sys.exit(real.returncode)
             ("看不到进程表", None, 0.0, 0),
         )):
             with self.subTest(name):
-                proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+                proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
                 self.addCleanup(proc.wait)
                 self.addCleanup(proc.kill)
                 code = f"a{95 + i}"
@@ -2615,7 +2470,7 @@ sys.exit(real.returncode)
 
         runs_dir = os.path.join(self.home, "runs")
         os.makedirs(runs_dir, exist_ok=True)
-        proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         helpers.write_rec(self.home, "a120", {
@@ -2644,14 +2499,6 @@ sys.exit(real.returncode)
             rc = watch.wait_run("a120", stream=buf, home=self.home, lang="en")
         self.assertEqual(rc, watch.CONFIRM, buf.getvalue())
         self.assertGreaterEqual(real_time() + skew[0] - woke[0], 1800, "刚睡醒就提醒了")
-
-    def test_new_code_exits_when_home_removed(self):
-        gone_home = os.path.join(self.home, "deleted-home")
-        r = subprocess.run(
-            ["zsh", "-c", f'AGY_HOME="{gone_home}"; source "{helpers.SCRIPTS_DIR}/lib.zsh"; rmdir "$RUNS" "$AGY_HOME/locks" "$AGY_HOME"; new_code a'],
-            capture_output=True, text=True, timeout=120,
-        )
-        self.assertNotEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":

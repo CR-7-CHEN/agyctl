@@ -4,12 +4,12 @@
 绝不读取或保存对话正文，也绝不接触账号、邮箱、密钥或凭据文件。
 
 CLI 用法：
-  python3 -I boss_info.py record <rec_path>
-  python3 -I boss_info.py context-hint <limit>
-  python3 -I boss_info.py calls-hint <code>
-  python3 -I boss_info.py title <brief_path>
-  python3 -I boss_info.py prio <code> high|normal
-  python3 -I boss_info.py last [--json]
+  python boss_info.py record <rec_path>
+  python boss_info.py context-hint <limit>
+  python boss_info.py calls-hint <code>
+  python boss_info.py title <brief_path>
+  python boss_info.py prio <code> high|normal
+  python boss_info.py last [--json]
 """
 import datetime
 import glob
@@ -25,6 +25,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 import i18n  # noqa: E402
+import plat  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 
@@ -104,7 +105,7 @@ def _projects_base(env=None, projects_dir=None):
         return str(projects_dir)
     cur = os.environ if env is None else env
     if env is not None and cur.get("HOME"):
-        return os.path.join(cur["HOME"], ".claude", "projects")
+        return plat.join(cur["HOME"], ".claude", "projects")
     return os.path.expanduser("~/.claude/projects")
 
 
@@ -112,7 +113,7 @@ def _find_claude_transcripts(sid, env=None, projects_dir=None):
     if not sid or not session.SID_RE.fullmatch(sid):
         return []
     base = _projects_base(env=env, projects_dir=projects_dir)
-    paths = glob.glob(os.path.join(base, "*", sid + ".jsonl"))
+    paths = glob.glob(plat.join(base, "*", sid + ".jsonl"))
     try:
         paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
     except OSError:
@@ -215,9 +216,9 @@ def _extract_usage_tokens(obj):
 def _codex_sessions_base(env=None):
     cur = os.environ if env is None else env
     if cur.get("CODEX_HOME"):
-        return os.path.join(cur["CODEX_HOME"], "sessions")
+        return plat.join(cur["CODEX_HOME"], "sessions")
     if env is not None and cur.get("HOME"):
-        return os.path.join(cur["HOME"], ".codex", "sessions")
+        return plat.join(cur["HOME"], ".codex", "sessions")
     return os.path.expanduser("~/.codex/sessions")
 
 
@@ -226,8 +227,8 @@ def _find_codex_rollouts(tid, env=None):
         return []
     base = _codex_sessions_base(env=env)
     patterns = (
-        os.path.join(base, "*", "*", "*", f"rollout-*{tid}*.jsonl"),
-        os.path.join(base, f"rollout-*{tid}*.jsonl"),
+        plat.join(base, "*", "*", "*", f"rollout-*{tid}*.jsonl"),
+        plat.join(base, f"rollout-*{tid}*.jsonl"),
     )
     paths = []
     for pat in patterns:
@@ -326,9 +327,9 @@ def context_hint(limit, env=None, home=None, projects_dir=None, lang=None):
     if n is None or n <= cap:
         return ""
     if i18n.resolve_lang(lang, env=env, home=home) == "zh":
-        return f"老板上下文已约 {_format_wan(n)} token：后面只看短结论，查代码、看日志交给 ask.sh；不用换会话"
+        return f"老板上下文已约 {_format_wan(n)} token：后面只看短结论，查代码、看日志交给 ask.exe；不用换会话"
     return (f"Boss context is about {_format_k(n)} tokens: from now on read only the short conclusions "
-            "and let ask.sh look things up; no need to switch sessions")
+            "and let ask.exe look things up; no need to switch sessions")
 
 
 def count_boss_calls(sid, since, until, env=None, projects_dir=None):
@@ -357,10 +358,10 @@ def boss_calls(code, home=None, env=None, projects_dir=None):
     同一个会话常常同时派几条线，按单条线算会互相冲掉，所以合起来看。返工批不算批数。
     派第一批之前要聊需求、看代码，不算；不到 3 批看不出什么，返回 None。
     """
-    runs_dir = os.path.join(home or session.HOME, "runs")
-    sid = session.load(os.path.join(runs_dir, code + ".rec")).get("by", "")
+    runs_dir = plat.join(home or session.HOME, "runs")
+    sid = session.load(plat.join(runs_dir, code + ".rec")).get("by", "")
     starts = []
-    for path in glob.glob(os.path.join(runs_dir, "a*.rec")) if sid else []:
+    for path in glob.glob(plat.join(runs_dir, "a*.rec")) if sid else []:
         r = session.load(path)
         if r.get("by") == sid and r.get("role") == "lead" and not r.get("fix_of") and str(r.get("start", "")).isdigit():
             starts.append(int(r["start"]))
@@ -379,9 +380,9 @@ def calls_hint(code, home=None, env=None, projects_dir=None, lang=None):
     per = f"{n / count:.1f}".rstrip("0").rstrip(".")
     if i18n.resolve_lang(lang, env=env, home=home) == "zh":
         return (f"老板会话最近 {count} 批平均每批调用 {per} 次（目标 {CALLS_PER_BATCH} 次以内）："
-                "把能写的几批说明一次写好、一条命令派出去，查代码交给 ask.sh")
+                "把能写的几批说明一次写好、一条命令派出去，查代码交给 ask.exe")
     return (f"The boss session averaged {per} calls per batch over the last {count} batches (target: {CALLS_PER_BATCH}): "
-            "write several briefs at once, send them in one command, and let ask.sh look things up")
+            "write several briefs at once, send them in one command, and let ask.exe look things up")
 
 
 def _strip_title_prefix(raw, batch=""):
@@ -563,9 +564,9 @@ def resolve_title(run, brief_path=None):
             if orig_clean and not _normalize_generic_section(orig_clean):
                 return f"{prefix}：{orig_clean}"
             if state_dir and orig_batch:
-                orig_brief = os.path.join(state_dir, orig_batch + ".md")
+                orig_brief = plat.join(state_dir, orig_batch + ".md")
             elif brief_path and orig_batch and orig_batch != batch:
-                orig_brief = os.path.join(os.path.dirname(str(brief_path)), orig_batch + ".md")
+                orig_brief = plat.join(os.path.dirname(str(brief_path)), orig_batch + ".md")
             else:
                 orig_brief = ""
             orig_title = title_from_brief(orig_brief, batch=orig_batch)
@@ -573,7 +574,7 @@ def resolve_title(run, brief_path=None):
         if not _normalize_generic_section(cleaned):
             return cleaned
     if brief_path is None:
-        brief_path = os.path.join(state_dir, batch + ".md") if (state_dir and batch) else ""
+        brief_path = plat.join(state_dir, batch + ".md") if (state_dir and batch) else ""
     return title_from_brief(brief_path, batch=batch)
 
 
@@ -623,7 +624,7 @@ def collect_boss(env=None, home=None, projects_dir=None):
 
 
 def last_boss_path(home=None):
-    return os.path.join(settings.home_dir(home), "boss.last")
+    return plat.join(settings.home_dir(home), "boss.last")
 
 
 def save_last_boss(info, home=None):
@@ -642,7 +643,7 @@ def save_last_boss(info, home=None):
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        plat.replace(tmp, path)
     except Exception:
         try:
             os.remove(tmp)
@@ -688,11 +689,7 @@ def _append_lines(path, lines):
                 need_nl = f.read(1) != b"\n"
     except OSError:
         need_nl = False
-    with open(path, "a", encoding="utf-8") as f:
-        if need_nl:
-            f.write("\n")
-        for ln in lines:
-            f.write(ln + "\n")
+    plat.append(path, ("\n" if need_nl else "") + "".join(ln + "\n" for ln in lines))
 
 
 def record_boss(rec_path, env=None, home=None, projects_dir=None):
@@ -712,13 +709,13 @@ def set_prio(code, prio, home=None):
     p = _clean_val(prio).lower()
     if p not in PRIO_VALUES:
         return {"ok": False, "error": f"Invalid priority: {prio} (expected high|normal)", "exit_code": 2}
-    runs_dir = os.path.join(settings.home_dir(home), "runs")
-    target = os.path.join(runs_dir, c + ".rec")
+    runs_dir = plat.join(settings.home_dir(home), "runs")
+    target = plat.join(runs_dir, c + ".rec")
     if not os.path.isfile(target):
         return {"ok": False, "error": f"Run not found: {c}", "exit_code": 1}
     _append_lines(target, [f"prio={p}"])
     children = []
-    for rec_file in sorted(glob.glob(os.path.join(runs_dir, "*.rec"))):
+    for rec_file in sorted(glob.glob(plat.join(runs_dir, "*.rec"))):
         child_code = os.path.basename(rec_file)[:-4]
         if child_code == c:
             continue
@@ -743,7 +740,7 @@ def read_todo(code, home=None):
     c = _clean_val(code).lower()
     if not CODE_RE.fullmatch(c):
         return None
-    path = os.path.join(settings.home_dir(home), "runs", c + ".todo")
+    path = plat.join(settings.home_dir(home), "runs", c + ".todo")
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -841,4 +838,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

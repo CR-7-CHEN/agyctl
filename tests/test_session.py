@@ -39,14 +39,14 @@ class HostDetectionTest(unittest.TestCase):
     def _run_py(self, script, args=(), extra_env=None):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
         return subprocess.run(
-            ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, script), *args],
+            [*helpers.plat.py(os.path.join(helpers.SCRIPTS_DIR, script)), *args],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
-    def _run_zsh(self, script, args=(), extra_env=None):
+    def _run_cmd(self, script, args=(), extra_env=None):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
         return subprocess.run(
-            ["zsh", os.path.join(helpers.SCRIPTS_DIR, script), *args],
+            [*helpers.script(script), *args],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -73,7 +73,7 @@ class HostDetectionTest(unittest.TestCase):
             f.write(json.dumps({"sessionId": claude_main}) + "\n")
 
         r_side = self._run_py("session.py", extra_env={
-            "HOME": fake_home,
+            "USERPROFILE": fake_home,
             "CLAUDE_CODE_SESSION_ID": claude_side,
             "CLAUDE_CODE_SIDE_CHAT": "1",
             "CLAUDE_CODE_HOST_SESSION_ID": "local_side9999xxxx",
@@ -114,7 +114,7 @@ class HostDetectionTest(unittest.TestCase):
         self.assertEqual(r_term.returncode, 0, r_term.stderr)
         self.assertEqual(r_term.stdout.strip(), "terminal||||terminal|terminal")
 
-        # 6. --label（给 heavy.sh 和 gate.py 用）
+        # 6. --label（给 agy-heavy 和 gate.py 用）
         for env_patch, want in (
             ({"CLAUDE_CODE_SESSION_ID": claude_main, "CLAUDE_CODE_HOST_SESSION_ID": "local_abcd1234efgh"}, "claude abcd1234"),
             ({"CODEX_THREAD_ID": codex_tid}, "codex 1a2b3c4d"),
@@ -133,23 +133,23 @@ class HostDetectionTest(unittest.TestCase):
         claude_main = "claude-main-11112222"
         claude_side = "claude-side-33334444"
 
-        # 实际跑 agy-run.sh（codex 与 antigravity 各自派一批）
+        # 实际跑 agy-run.exe（codex 与 antigravity 各自派一批）
         with open(os.path.join(self.state, "b-codex.md"), "w", encoding="utf-8") as f:
             f.write("codex brief\n")
-        r_cx = self._run_zsh("agy-run.sh", ["b-codex", "--no-review"], extra_env={"CODEX_THREAD_ID": codex_tid, "AGY_POLL": "0.1"})
+        r_cx = self._run_cmd("agy-run", ["b-codex", "--no-review"], extra_env={"CODEX_THREAD_ID": codex_tid, "AGY_POLL": "0.1"})
         self.assertEqual(r_cx.returncode, 0, r_cx.stdout + r_cx.stderr)
         self.assertIn("组 codex 1a2b3c4d", r_cx.stdout)
 
         with open(os.path.join(self.state, "b-agy.md"), "w", encoding="utf-8") as f:
             f.write("agy brief\n")
-        r_ag = self._run_zsh("agy-run.sh", ["b-agy", "--no-review"], extra_env={"ANTIGRAVITY_CONVERSATION_ID": agy_cid, "AGY_POLL": "0.1"})
+        r_ag = self._run_cmd("agy-run", ["b-agy", "--no-review"], extra_env={"ANTIGRAVITY_CONVERSATION_ID": agy_cid, "AGY_POLL": "0.1"})
         self.assertEqual(r_ag.returncode, 0, r_ag.stdout + r_ag.stderr)
         self.assertIn("组 antigravity 9f8e7d6c", r_ag.stdout)
 
-        # 实际跑 codex-plan.sh（terminal 派）
+        # 实际跑 codex-plan.exe（terminal 派）
         with open(os.path.join(self.state, "p-term.md"), "w", encoding="utf-8") as f:
             f.write("plan brief\n")
-        r_pl = self._run_zsh("codex-plan.sh", ["p-term"], extra_env={"AGY_POLL": "0.1"})
+        r_pl = self._run_cmd("plan", ["p-term"], extra_env={"AGY_POLL": "0.1"})
         self.assertEqual(r_pl.returncode, 0, r_pl.stdout + r_pl.stderr)
         self.assertIn("组 terminal", r_pl.stdout)
 
@@ -175,29 +175,29 @@ class HostDetectionTest(unittest.TestCase):
         with open(os.path.join(self.home, "sessions", claude_side), "w", encoding="utf-8") as f:
             f.write(f"group={claude_main}\nhost=side9999xxxx\nkind=side\nclient=claude\n")
 
-        # status.sh（按各宿主查看本组）与 list 与单条详情
-        rs_cx = self._run_zsh("status.sh", extra_env={"CODEX_THREAD_ID": codex_tid})
+        # status.exe（按各宿主查看本组）与 list 与单条详情
+        rs_cx = self._run_cmd("status", extra_env={"CODEX_THREAD_ID": codex_tid})
         self.assertEqual(rs_cx.returncode, 0, rs_cx.stderr)
         self.assertIn("group codex 1a2b3c4d (this session)", rs_cx.stdout)
 
-        rs_ag = self._run_zsh("status.sh", extra_env={"ANTIGRAVITY_CONVERSATION_ID": agy_cid})
+        rs_ag = self._run_cmd("status", extra_env={"ANTIGRAVITY_CONVERSATION_ID": agy_cid})
         self.assertEqual(rs_ag.returncode, 0, rs_ag.stderr)
         self.assertIn("group antigravity 9f8e7d6c (this session)", rs_ag.stdout)
 
-        rs_term = self._run_zsh("status.sh")
+        rs_term = self._run_cmd("status")
         self.assertEqual(rs_term.returncode, 0, rs_term.stderr)
         self.assertIn("group terminal (this session)", rs_term.stdout)
 
-        rl = self._run_zsh("status.sh", ["list"])
+        rl = self._run_cmd("status", ["list"])
         self.assertEqual(rl.returncode, 0, rl.stderr)
         for want in ("codex 1a2b3c4d", "antigravity 9f8e7d6c", "claude abcd1234", "terminal", "started by side chat side9999 (claude)"):
             self.assertIn(want, rl.stdout)
 
-        rd_a9 = self._run_zsh("status.sh", ["a9"])
+        rd_a9 = self._run_cmd("status", ["a9"])
         self.assertIn("group claude abcd1234", rd_a9.stdout)
         self.assertIn("started by side chat side9999 (claude)", rd_a9.stdout)
 
-        # tell.sh 来源均标出宿主
+        # tell.exe 来源均标出宿主
         inbox = os.path.join(self.state, "side-batch.inbox.md")
         for extra_env, want in (
             ({"CODEX_THREAD_ID": codex_tid}, "from codex 1a2b3c4d"),
@@ -205,7 +205,7 @@ class HostDetectionTest(unittest.TestCase):
             ({"CLAUDE_CODE_SESSION_ID": claude_main, "CLAUDE_CODE_HOST_SESSION_ID": "local_abcd1234efgh"}, "from session abcd1234 (claude)"),
             ({}, "from terminal"),
         ):
-            rt = self._run_zsh("tell.sh", ["a9", "note"], extra_env=extra_env)
+            rt = self._run_cmd("tell", ["a9", "note"], extra_env=extra_env)
             self.assertEqual(rt.returncode, 0, rt.stdout + rt.stderr)
             with open(inbox, encoding="utf-8") as f:
                 self.assertIn(want, f.read())
@@ -256,13 +256,13 @@ class HostDetectionTest(unittest.TestCase):
             self.assertEqual(json.load(f)["who"], "codex 1a2b3c4d")
         self._run_py("gate.py", ["leave", str(p.pid)])
 
-        # heavy.sh 退回旧锁时也使用统一宿主标识
-        rh = self._run_zsh("heavy.sh", ["true"], extra_env={
+        # agy-heavy 退回旧锁时也使用统一宿主标识
+        rh = self._run_cmd("agy-heavy", ["git", "--version"], extra_env={
             "ANTIGRAVITY_CONVERSATION_ID": agy_cid,
             "AGY_GATE_FAKE": fake,
         })
         self.assertEqual(rh.returncode, 0, rh.stdout + rh.stderr)
-        # 同时通过直接调用 session.caller_label 验证 heavy.sh 同款命令输出
+        # 同时通过直接调用 session.caller_label 验证 agy-heavy 同款命令输出
         rl = self._run_py("session.py", ["--label"], extra_env={"ANTIGRAVITY_CONVERSATION_ID": agy_cid})
         self.assertEqual(rl.stdout.strip(), "antigravity 9f8e7d6c")
 

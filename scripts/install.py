@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""agy 技能安装脚本：选语言、链接命令和技能目录、检查依赖命令。
+"""agy 技能安装脚本：选语言、装好命令和技能目录、检查依赖命令。
 
-可反复运行，绝不覆盖已有的别的文件、目录或指向别处的软链接。
+可反复运行，绝不覆盖已有的别的文件、目录或指向别处的链接。
 """
+import _winapi
 import os
-import select
 import shutil
+import subprocess
 import sys
-import termios
-import tty
+
+if __name__ == "__main__":
+    try:
+        import psutil  # noqa: F401
+    except ImportError:  # 查进程、内存和端口都靠它
+        if subprocess.call([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "psutil"]):
+            sys.exit("psutil 没装上：请先运行 python -m pip install psutil")
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO_DIR = os.path.dirname(SCRIPTS_DIR)
@@ -16,7 +22,9 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import i18n  # noqa: E402
+import plat  # noqa: E402
 import settings  # noqa: E402
+import term  # noqa: E402
 
 LANG_OPTIONS = (("zh", "中文"), ("en", "English"))
 HOST_DIRS = (".claude", ".codex", ".gemini")
@@ -25,14 +33,14 @@ DEP_CMDS = ("agy", "codex", "claude")
 
 def _home_dir(env=None):
     cur = os.environ if env is None else env
-    return os.path.abspath(cur.get("HOME") or os.path.expanduser("~"))
+    return os.path.abspath(cur.get("USERPROFILE") or os.path.expanduser("~"))
 
 
 def _display_path(path, home):
-    h = home.rstrip("/")
-    if h and (path == h or path.startswith(h + "/")):
-        return "~" + path[len(h):]
-    return path
+    h, p = plat.slash(home).rstrip("/"), plat.slash(path)
+    if h and (p + "/").lower().startswith(h.lower() + "/"):
+        return "~" + p[len(h):]
+    return p
 
 
 def render_lang_picker(selected_idx):
@@ -50,85 +58,21 @@ def render_lang_picker(selected_idx):
     return "\n".join(lines)
 
 
-def _read_key(fd, buf):
-    def pop_byte(wait):
-        if buf:
-            return buf.pop(0)
-        if wait is not None:
-            r, _, _ = select.select([fd], [], [], wait)
-            if not r:
-                return None
-        try:
-            chunk = os.read(fd, 32)
-        except OSError:
-            return -1
-        if not chunk:
-            return -1
-        buf.extend(chunk)
-        return buf.pop(0)
-
-    b = pop_byte(None)
-    if b == -1 or b is None:
-        return "CANCEL"
-    if b == 3:  # Ctrl-C
-        return "CANCEL"
-    if b in (10, 13):  # Enter
-        return "ENTER"
-    if b == 27:  # Esc 或方向键转义序列
-        b2 = pop_byte(0.05)
-        if b2 is None or b2 == -1:
-            return "ESC"
-        if b2 in (ord("["), ord("O")):
-            b3 = pop_byte(0.05)
-            if b3 == ord("A"):
-                return "UP"
-            if b3 == ord("B"):
-                return "DOWN"
-            return "OTHER"
-        return "ESC"
-    return "OTHER"
-
-
 def pick_lang(initial_lang=None):
-    """在交互终端中用上下方向键选择语言，退出时保证恢复终端状态。"""
-    cur = i18n.resolve_lang(initial_lang)
-    idx = 0 if cur == "zh" else 1
-    fd_in = sys.stdin.fileno()
-    fd_out = sys.stdout.fileno()
-    old_attrs = termios.tcgetattr(fd_in)
-    buf = bytearray()
-
-    def write_raw(text):
-        os.write(fd_out, text.encode("utf-8"))
-
-    def draw():
-        frame = render_lang_picker(idx).replace("\n", "\r\n")
-        write_raw(f"\x1b[H\x1b[2J{frame}")
-
-    try:
-        tty.setraw(fd_in)
-        write_raw("\x1b[?1049h\x1b[?25l")
-        draw()
+    """在交互终端中用上下方向键选择语言，退出时保证恢复终端状态；取消返回 None。"""
+    idx = 0 if i18n.resolve_lang(initial_lang) == "zh" else 1
+    with term.Terminal(mouse=False) as terminal:
         while True:
-            key = _read_key(fd_in, buf)
-            if key == "UP":
-                idx = (idx - 1) % len(LANG_OPTIONS)
-                draw()
-            elif key == "DOWN":
-                idx = (idx + 1) % len(LANG_OPTIONS)
-                draw()
-            elif key == "ENTER":
+            terminal.write("\x1b[H\x1b[2J" + render_lang_picker(idx).replace("\n", "\r\n"))
+            ev = None
+            while ev is None or ev[0] != "key":
+                ev = terminal.read(1.0)
+            if ev[1] in ("UP", "DOWN"):
+                idx = 1 - idx
+            elif ev[1] == "ENTER":
                 return LANG_OPTIONS[idx][0]
-            elif key in ("ESC", "CANCEL"):
+            elif ev[1] in ("ESC", "CTRL_C"):
                 return None
-    except KeyboardInterrupt:
-        return None
-    finally:
-        try:
-            write_raw("\x1b[?25h\x1b[?1049l")
-        except OSError:
-            pass
-        termios.tcsetattr(fd_in, termios.TCSADRAIN, old_attrs)
 
 
 def parse_args(argv):
@@ -151,7 +95,7 @@ def parse_args(argv):
             return None, (
                 i18n.t("cli.err.unknown_opt", cur, opt=arg)
                 + "\n"
-                + i18n.t("cli.err.usage", cur, usage="install.sh [--lang zh|en]")
+                + i18n.t("cli.err.usage", cur, usage="install.cmd [--lang zh|en]")
             )
         if val not in ("zh", "en"):
             cur = i18n.resolve_lang()
@@ -161,34 +105,30 @@ def parse_args(argv):
 
 
 def _path_contains(target_dir, env):
-    norm_target = os.path.normpath(target_dir)
+    norm_target = os.path.normcase(os.path.normpath(target_dir))
     raw = env.get("PATH") or ""
     for entry in raw.split(os.pathsep):
         if not entry:
             continue
-        if os.path.normpath(os.path.expanduser(entry)) == norm_target:
+        if os.path.normcase(os.path.normpath(entry)) == norm_target:
             return True
     return False
 
 
-def _link_bin(repo_dir, home, lang, env, lines):
-    src = os.path.join(repo_dir, "scripts", "agyctl")
+def _install_bin(repo_dir, home, lang, env, lines):
+    """放一个 agyctl.exe，它去跑项目里的脚本；换了 Python 或项目挪了地方，重装一次就更新。"""
     bin_dir = os.path.join(home, ".local", "bin")
-    dest = os.path.join(bin_dir, "agyctl")
+    dest = os.path.join(bin_dir, "agyctl.exe")
     disp_dest = _display_path(dest, home)
-    disp_dir = _display_path(bin_dir, home)
-
-    if os.path.islink(dest) and os.path.realpath(dest) == os.path.realpath(src):
-        lines.append("✓ " + i18n.t("inst.bin_ok", lang, dest=disp_dest))
-    elif os.path.lexists(dest):
+    if os.path.lexists(dest) and not plat.is_launcher(dest):
         lines.append("– " + i18n.t("inst.bin_skip", lang, dest=disp_dest))
-    else:
-        os.makedirs(bin_dir, exist_ok=True)
-        os.symlink(src, dest)
+    elif plat.write_launcher(dest, "agyctl", scripts=os.path.join(os.path.abspath(repo_dir), "scripts")):
         lines.append("✓ " + i18n.t("inst.bin_linked", lang, dest=disp_dest))
-
+    else:
+        lines.append("✓ " + i18n.t("inst.bin_ok", lang, dest=disp_dest))
     if not _path_contains(bin_dir, env):
-        lines.append("– " + i18n.t("inst.path_hint", lang, dir=disp_dir, line='export PATH="$HOME/.local/bin:$PATH"'))
+        line = '[Environment]::SetEnvironmentVariable("Path", "$HOME\\.local\\bin;" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")'
+        lines.append("– " + i18n.t("inst.path_hint", lang, dir=_display_path(bin_dir, home), line=line))
 
 
 def _link_skills(repo_dir, home, lang, lines):
@@ -207,43 +147,8 @@ def _link_skills(repo_dir, home, lang, lines):
             lines.append("– " + i18n.t("inst.skill_skip_other", lang, dest=disp_dest))
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.symlink(repo_dir, dest)
+        _winapi.CreateJunction(os.path.abspath(repo_dir), dest)  # 目录联接不用管理员权限，软链接要
         lines.append("✓ " + i18n.t("inst.skill_linked", lang, dest=disp_dest))
-
-
-def _install_bars_font(repo_dir, home, lang, lines, platform=None):
-    """macOS 上把走势图小字体复制到 ~/Library/Fonts/（内容相同不重写）；非 macOS 跳过。"""
-    cur_plat = sys.platform if platform is None else platform
-    if cur_plat != "darwin":
-        lines.append("– " + i18n.t("inst.font_skip_os", lang))
-        return
-    src = os.path.join(repo_dir, "assets", "agyctl-bars.ttf")
-    if not os.path.isfile(src):
-        lines.append("– " + i18n.t("inst.font_missing", lang))
-        return
-    fonts_dir = os.path.join(home, "Library", "Fonts")
-    dest = os.path.join(fonts_dir, "agyctl-bars.ttf")
-    disp_dest = _display_path(dest, home)
-    try:
-        with open(src, "rb") as f:
-            src_data = f.read()
-    except OSError:
-        lines.append("– " + i18n.t("inst.font_missing", lang))
-        return
-    if os.path.isfile(dest):
-        try:
-            with open(dest, "rb") as f:
-                if f.read() == src_data:
-                    lines.append("✓ " + i18n.t("inst.font_ok", lang, dest=disp_dest))
-                    return
-        except OSError:
-            pass
-    os.makedirs(fonts_dir, exist_ok=True)
-    tmp = dest + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(src_data)
-    os.replace(tmp, dest)
-    lines.append("✓ " + i18n.t("inst.font_installed", lang, dest=disp_dest))
 
 
 def _check_deps(lang, env, lines):
@@ -256,7 +161,7 @@ def _check_deps(lang, env, lines):
 
 
 def run_install(chosen_lang, repo_dir=REPO_DIR, env=None):
-    """执行语言保存、命令与技能软链接、依赖检查，返回输出行列表。"""
+    """执行语言保存、装命令、链接技能目录、检查依赖，返回输出行列表。"""
     cur_env = os.environ if env is None else env
     home = _home_dir(cur_env)
     agy_home = cur_env.get("AGY_HOME") or os.path.join(home, ".local", "state", "agy")
@@ -264,9 +169,9 @@ def run_install(chosen_lang, repo_dir=REPO_DIR, env=None):
     if not res["ok"]:
         raise RuntimeError(i18n.translate_setting_error(res, chosen_lang))
     lines = ["✓ " + i18n.t("inst.lang_saved", chosen_lang)]
-    _link_bin(repo_dir, home, chosen_lang, cur_env, lines)
+    plat.ensure_launchers(os.path.join(repo_dir, "scripts"))
+    _install_bin(repo_dir, home, chosen_lang, cur_env, lines)
     _link_skills(repo_dir, home, chosen_lang, lines)
-    _install_bars_font(repo_dir, home, chosen_lang, lines)
     _check_deps(chosen_lang, cur_env, lines)
     lines.append("")
     lines.append(i18n.t("inst.done_open", chosen_lang))
@@ -295,4 +200,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

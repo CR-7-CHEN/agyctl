@@ -9,22 +9,23 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lessons  # noqa: E402
+import plat  # noqa: E402
 
 
 def dir_of(state, root):
     home = os.environ.get("AGY_HOME") or os.path.expanduser("~/.local/state/agy")
-    return os.path.join(home, "keep", f"{lessons.repo_of(root)[1]}-{hashlib.sha1(os.path.realpath(state).encode()).hexdigest()[:6]}")
+    return plat.join(home, "keep", f"{lessons.repo_of(root)[1]}-{hashlib.sha1(os.path.realpath(state).encode()).hexdigest()[:6]}")
 
 
 def save(state, root):
     to, bad = dir_of(state, root), None
     os.makedirs(to, mode=0o700, exist_ok=True)
-    with open(os.path.join(to, "from.txt"), "w", encoding="utf-8") as f:
+    with open(plat.join(to, "from.txt"), "w", encoding="utf-8") as f:
         f.write(os.path.realpath(state) + "\n")
     for f in os.scandir(state):
         if not f.name.endswith((".md", ".md.read", ".md.seen")):
             continue
-        dst = os.path.join(to, f.name)
+        dst = plat.join(to, f.name)
         tmp = f"{dst}.{os.getpid()}"  # 分身和负责人会同时存
         try:
             st = f.stat()
@@ -32,11 +33,12 @@ def save(state, root):
                 continue
             shutil.copyfile(f.path, tmp)
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))  # 用复制前的时间：复制时又改了的，下次还会再存
-            os.replace(tmp, dst)
+            plat.replace(tmp, dst)
         except FileNotFoundError:
             continue  # 刚好被改名或删掉
         except OSError as e:
             bad = bad or e
+            plat.remove(tmp)
     if bad:
         raise bad
 
@@ -55,4 +57,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

@@ -1,11 +1,12 @@
-"""等一次 agy 或 codex 跑完。agy-run.sh、codex-plan.sh 做完准备、把活交给脱离出去的进程后转到这里；agy-wait.sh 也用它。
+"""等一次 agy 或 codex 跑完。agy-run.exe、plan.exe 等做完准备、把活交给脱离出去的进程后转到这里；agy-wait.exe 也用它。
 也提供 wait_run、read_log_snapshot 供 agyctl 复用。
 - 把它的输出原样转发出来；它跑完，就以它的退出码结束。
 - 不按时长停：有动静（日志、步骤、心跳、输出、登记在更新，进程在用 CPU、进程有增减，网络还在收数据），
   或者在等别的任务（排队、重活、内存紧），跑多久都接着等。agy 自己的零星 CPU 和保活流量不算，只看它跑的命令。
 - 连续 AGY_IDLE 分钟（默认 30）既没动静、又不在等别的任务，就打印现场、发确认请求，以 75 结束。
-  它还在跑，没有停：像在干活就用 agy-wait.sh 接着等，确认卡死才用 agy-stop.sh 停掉，再续接。
+  它还在跑，没有停：像在干活就用 agy-wait.exe 接着等，确认卡死才用 agy-stop.exe 停掉，再续接。
 用法：watch.py <编号> [--again]（--again：接着等，不重发旧输出，没动静的时间从现在算）"""
+import contextlib
 import os
 import signal
 import subprocess
@@ -15,6 +16,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activity  # noqa: E402
 import i18n  # noqa: E402
+import plat  # noqa: E402
 import session  # noqa: E402
 
 POLL = float(os.environ.get("AGY_POLL") or 15)
@@ -76,7 +78,7 @@ def read_log_snapshot(code, step_limit=12, tail_lines=40, home=None, lang="en"):
     """读取某个运行的步骤（step_limit=None 时读全部）与日志尾部，并给出后续跟读的字节偏移（不打印）。"""
     cur_lang = i18n.resolve_lang(lang)
     code = (code or "").strip().lower()
-    rp = activity.rec_path(code) if home is None else os.path.join(home, "runs", code + ".rec")
+    rp = activity.rec_path(code) if home is None else plat.join(home, "runs", code + ".rec")
     r = session.load(rp)
     if not r:
         err = i18n.t("cli.log.not_found", cur_lang, code=code) if cur_lang == "zh" else f"{code} not found (run agyctl list)"
@@ -158,8 +160,8 @@ def format_confirm(r, runs, quiet, plist, net_note, lang="en"):
     lines.append("Network: " + net_note)
     for k in activity.live_workers(r, runs):
         lines.append(f"Fork {k['code']} {k.get('name', '?')}: last active {activity.dur(now - activity.last_activity(k, runs))} ago")
-    lines.append(f"If still working: run {activity.SCRIPTS}/agy-wait.sh {code} in background to keep waiting.")
-    lines.append(f"If stalled: run {activity.SCRIPTS}/agy-stop.sh {code} to stop, then resume with {activity.resume_hint(r)}.")
+    lines.append(f"If still working: run {activity.command('agy-wait')} {code} in background to keep waiting.")
+    lines.append(f"If stalled: run {activity.command('agy-stop')} {code} to stop, then resume with {activity.resume_hint(r)}.")
     return "\n".join(lines) + "\n"
 
 
@@ -185,7 +187,7 @@ def finished(code, rp, out, pos, stream=None, lang="en"):
 
 
 def _rec_path(code, home=None):
-    return activity.rec_path(code) if home is None else os.path.join(home, "runs", code + ".rec")
+    return activity.rec_path(code) if home is None else plat.join(home, "runs", code + ".rec")
 
 
 def _next_code(r, visited, home=None):
@@ -211,7 +213,7 @@ def wait_run(code, again=False, stream=None, err_stream=None, home=None, lang="e
     code = (code or "").strip().lower()
     err_out = stream if err_stream is None else err_stream
     if not code:
-        msg = i18n.t("cli.err.usage", cur_lang, usage="agyctl wait <id>") if cur_lang == "zh" else "Usage: agy-wait.sh <id>"
+        msg = i18n.t("cli.err.usage", cur_lang, usage="agyctl wait <id>") if cur_lang == "zh" else "Usage: agy-wait.exe <id>"
         _write(err_out, msg + "\n")
         return 2
     rp = _rec_path(code, home)
@@ -345,7 +347,7 @@ def _read_steps_from_dir(runs_dir, code):
     import json
     items, order = {}, []
     try:
-        with open(os.path.join(runs_dir, code + ".steps"), encoding="utf-8") as f:
+        with open(plat.join(runs_dir, code + ".steps"), encoding="utf-8") as f:
             for line in f:
                 try:
                     e = json.loads(line)
@@ -388,23 +390,30 @@ def format_stall_label(sec=None):
     return f"{val:g} 秒"
 
 
-def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None, poll_sec=None):
+def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None, poll_sec=None, prompt="", env=None):
     """运行 agy | stream.py 管道并监控无动静卡死（仅 agy 用，默认 6 分钟；睡眠时间不算）。
 
     没有命令在跑、不在排队/等重活/等内存/等限流、也不在等仍活着的后台任务或没到点的闹钟，且无动静超过 stall_sec，
-    就只停掉 agy 子进程并返回 124，交由外层等网通后续接。"""
+    就只停掉 agy 子进程并返回 124，交由外层等网通后续接。prompt 从标准输入给 agy：放在命令行里会超过 Windows 的长度上限。"""
     import gate
     if not cmd_argv:
         return 2
     stall_lim = stall_limit() if stall_sec is None else float(stall_sec)
     poll = _guard_env_float("AGY_GUARD_POLL", min(5.0, max(0.05, stall_lim / 4.0))) if poll_sec is None else float(poll_sec)
-    stream_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stream.py")
-    rec_file = os.path.join(runs_dir, code + ".rec")
-    steps_file = os.path.join(runs_dir, code + ".steps")
-    beat_file = os.path.join(runs_dir, code + ".beat")
+    stream_py = plat.join(os.path.dirname(os.path.abspath(__file__)), "stream.py")
+    rec_file = plat.join(runs_dir, code + ".rec")
+    steps_file = plat.join(runs_dir, code + ".steps")
+    beat_file = plat.join(runs_dir, code + ".beat")
     watch_paths = (rec_file, steps_file, beat_file, log_path)
     home_dir = os.path.dirname(os.path.abspath(runs_dir))
 
+    head = plat.tool(cmd_argv[0], path=(env or os.environ).get("PATH"))
+    if head is None:
+        plat.append(log_path, f"{cmd_argv[0]} not found\n")
+        return 127
+    prompt_file = plat.join(runs_dir, f"{code}.prompt")
+    with open(prompt_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write(prompt)
     log_fp = open(log_path, "ab")
     agy_proc = None
     stream_proc = None
@@ -424,49 +433,21 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
     def _stop_agy(proc):
         if not proc or proc.poll() is not None:
             return
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            try:
-                proc.terminate()
-            except OSError:
-                return
-        end_t = time.time() + 3.0
-        while time.time() < end_t and proc.poll() is None:
-            time.sleep(0.05)
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=3.0)
-            except Exception:
-                pass
+        plat.kill_group(proc.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5.0)
 
     try:
         since = time.time()
-        agy_proc = subprocess.Popen(
-            cmd_argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=log_fp,
-            start_new_session=True,
-        )
-        stream_proc = subprocess.Popen(
-            [sys.executable, "-I", stream_py, out_json, runs_dir, code],
-            stdin=agy_proc.stdout,
-        )
+        with open(prompt_file, "rb") as given:
+            agy_proc = plat.spawn_group([*head, *cmd_argv[1:]], stdin=given, stdout=subprocess.PIPE, stderr=log_fp, env=env)
+        stream_proc = subprocess.Popen(plat.py(stream_py, out_json, runs_dir, code), stdin=agy_proc.stdout)
         # 父进程关闭 stdout 写端引用，确保 agy 退出时 stream.py 立刻看到 EOF
         agy_proc.stdout.close()
         # 登记里的 pid 是外层脚本；30 分钟提醒要从 agy 本身往下找它跑的命令
         if os.path.exists(rec_file):
             try:
-                with open(rec_file, "a", encoding="utf-8") as f:
-                    f.write(f"agy_pid={agy_proc.pid}\n")
+                plat.append(rec_file, f"agy_pid={agy_proc.pid}\nagy_born={plat.born(agy_proc.pid)}\n")
             except OSError:
                 pass
 
@@ -512,7 +493,7 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
             try:
                 for fn in os.listdir(runs_dir):
                     if fn.endswith(".rec"):
-                        item = session.load(os.path.join(runs_dir, fn))
+                        item = session.load(plat.join(runs_dir, fn))
                         item["code"] = fn[:-4]
                         runs_all.append(item)
             except OSError:
@@ -574,6 +555,7 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
             log_fp.close()
         except OSError:
             pass
+        plat.remove(prompt_file)
 
 
 def main(argv=None):
@@ -581,37 +563,15 @@ def main(argv=None):
     if raw and raw[0] == "--stall-label":
         print(format_stall_label())
         return 0
-    if raw and raw[0] == "--exec-guard":
-        out_json = runs_dir = code = log_path = ""
-        cmd_argv = []
-        i = 1
-        while i < len(raw):
-            a = raw[i]
-            if a == "--":
-                cmd_argv = raw[i + 1 :]
-                break
-            if a == "--json" and i + 1 < len(raw):
-                out_json = raw[i + 1]; i += 2
-            elif a == "--runs" and i + 1 < len(raw):
-                runs_dir = raw[i + 1]; i += 2
-            elif a == "--code" and i + 1 < len(raw):
-                code = raw[i + 1]; i += 2
-            elif a == "--log" and i + 1 < len(raw):
-                log_path = raw[i + 1]; i += 2
-            else:
-                i += 1
-        if not (out_json and runs_dir and code and log_path and cmd_argv):
-            sys.stderr.write("Usage: watch.py --exec-guard --json <f> --runs <d> --code <c> --log <l> -- <cmd...>\n")
-            return 2
-        return exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv)
     args = [a.strip() for a in raw if a.strip()]
     again = "--again" in args
     args = [a for a in args if a.lower() not in ("--again", "wait")]
     if not args:
-        print("Usage: agy-wait.sh <id>")
+        print("Usage: agy-wait.exe <id>")
         return 2
     return wait_run(args[0], again=again)
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main())

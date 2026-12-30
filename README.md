@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-zsh-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS with zsh" />
-  <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.9 or newer" />
+  <img src="https://img.shields.io/badge/Windows-PowerShell-111827?style=for-the-badge" alt="Windows with PowerShell" />
+  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10 or newer" />
   <a href="https://github.com/kittors/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/kittors/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="Test status" /></a>
   <a href="https://github.com/kittors/agyctl/releases"><img src="https://img.shields.io/github/v/release/kittors/agyctl?style=for-the-badge&label=Release&color=8b5cf6" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT license" /></a>
@@ -35,6 +35,9 @@
 <p align="center">
   <img src="docs/images/tasks-en.png" width="100%" alt="The agyctl task list: running tasks from several projects, activity charts for the last hour, and the latest steps of the selected task" />
 </p>
+
+> [!NOTE]
+> This is a Windows port of [kittors/agyctl](https://github.com/kittors/agyctl). The zsh scripts were rewritten in Python; the flow, settings and file formats are the same as in the original. On macOS, use the original. Please don't report problems of this port there.
 
 ## What it is
 
@@ -78,32 +81,31 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 
 ## Requirements
 
-- macOS with zsh, the only setup it has been tested on
-- git, and Python 3.9 or newer (standard library only, nothing to `pip install`)
+- Windows 10 1809 or newer, tested on Windows 11. Windows Terminal is recommended for the dashboard
+- [Git for Windows](https://git-scm.com/download/win), and Python 3.10 or newer. The only dependency is `psutil`, which the installer adds for you
 - [Antigravity CLI](https://antigravity.google/docs/cli-overview) (`agy`), signed in
 - Claude Code, Codex or Antigravity as the boss
 - Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode` (tested with 2.1.332)
 
 ## Install
 
-```bash
-git clone https://github.com/kittors/agyctl.git
-cd agyctl
-./install.sh
+Run this in the project folder:
+
+```powershell
+.\install.cmd
 ```
 
 The installer asks for a language, and then it:
 
-- links `agyctl` into `~/.local/bin`
-- links the skill into `~/.claude/skills/agy`, `~/.codex/skills/agy` and `~/.gemini/skills/agy`, skipping tools you don't have
-- copies the small font used by the activity charts to `~/Library/Fonts/agyctl-bars.ttf`
+- creates `agy-run.exe` and the other commands in `scripts/`, and puts `agyctl.exe` in `~/.local/bin`
+- links the skill (with a junction, so no administrator rights) into `~/.claude/skills/agy`, `~/.codex/skills/agy` and `~/.gemini/skills/agy`, skipping tools you don't have
 - tells you whether `agy`, `codex` and `claude` were found
 
-If something else already exists where a link should go, it's left alone. Your shell config isn't changed, and you can run the installer again at any time.
+If something else already exists in one of these places, it's left alone. Your `PATH` isn't changed; the installer prints the line to run. You can run it again at any time.
 
-**Update.** Keep the cloned folder, because the links point to it. Run `git pull` there to update. Running tasks keep going, and their next stage, such as the review, uses the new version.
+**Update.** Keep the project folder, because the installed commands point to it. If you move it or switch Python, run `install.cmd` again. Changes to its files take effect right away. Running tasks keep going, and their next stage, such as the review, uses the new version.
 
-**Uninstall.** Delete the links, the font and `~/.local/state/agy`.
+**Uninstall.** Remove each junction with a command like `cmd /c rmdir "%USERPROFILE%\.claude\skills\agy"`. Don't use `rm -rf` or `Remove-Item -Recurse`: they can follow the junction and delete the files in the project folder. Then delete `~/.local/bin/agyctl.exe` and `~/.local/state/agy`.
 
 ## Quick start
 
@@ -126,7 +128,7 @@ If something else already exists where a link should go, it's left alone. Your s
 To look around first, open the interface with demo data from the cloned folder. It calls no models and leaves your own state alone:
 
 ```bash
-python3 -I docs/demo.py en
+python docs/demo.py en
 ```
 
 ## The dashboard
@@ -367,7 +369,7 @@ To change the model for a single batch, add a line such as `Worker model: neon x
 
 </details>
 
-To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. `agyctl help` lists the variable names. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) goes into more detail.
+To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. `agyctl help` lists the variable names. Write one `NAME=value` per line; other zsh statements are not supported. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) goes into more detail.
 
 ## Files
 
@@ -401,7 +403,7 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 
 <br/>
 
-`~/.local/bin` isn't on your `PATH`. The installer prints the line to add to your `~/.zshrc`. Open a new terminal afterwards.
+`~/.local/bin` isn't on your `PATH`. The installer prints the line to run in PowerShell. Open a new terminal afterwards.
 
 </details>
 
@@ -419,18 +421,7 @@ Another task is working in the same directory, or its builds are waiting for mem
 
 <br/>
 
-They carry on by themselves with the same number once the session is back. Check with `agyctl` before starting a task again.
-
-</details>
-
-<details>
-<summary>Antigravity keeps asking me to sign in again</summary>
-
-<br/>
-
-`agy` and the Antigravity app share one login in the macOS keychain. When several `agy` processes refresh it at the same moment, they compete to write it, and the login can get lost. Since v0.2.1, tasks started by agyctl use the login file that `agy` already keeps for itself, so they no longer write to the keychain. There is nothing to set up.
-
-agyctl never signs in for you and never reads the login. It only turns on a switch built into `agy`, and `agy` does the rest. If the file is no longer valid, or the app is signed in to another account, the keychain is used as before. An `agy` you start yourself in a terminal still uses the keychain. To turn this off, set `AGY_OWN_LOGIN=0`.
+They run on their own and are not affected; the number stays the same. Check with `agyctl` before starting a task again.
 
 </details>
 
@@ -453,20 +444,11 @@ Open the stats page first to see what uses them. Then keep the boss out of the c
 </details>
 
 <details>
-<summary>The charts show boxes or question marks</summary>
+<summary>The dashboard doesn't open, or Git Bash only prints text</summary>
 
 <br/>
 
-The terminal hasn't picked up the chart font yet. Quit and reopen it. Over SSH or without the font, agyctl uses ordinary block characters instead.
-
-</details>
-
-<details>
-<summary>Can I use it on Linux?</summary>
-
-<br/>
-
-Not yet. The scripts need zsh and a few macOS tools for memory and process information. A pull request is welcome.
+The dashboard needs a Windows console: Windows Terminal, PowerShell or cmd. The window of an older Git Bash isn't one, so agyctl prints an overview there instead.
 
 </details>
 
@@ -479,7 +461,7 @@ If agyctl is useful to you, [a star](https://github.com/kittors/agyctl) helps ot
 Bug reports, ideas and pull requests are welcome in English or Chinese. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to preview a change with demo data, run the tests and find your way around the code. The tests use fake `agy`, `codex` and `claude` commands, so they need no account:
 
 ```bash
-sh tests/run.sh
+python tests/run.py
 ```
 
 ## License

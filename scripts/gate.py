@@ -7,17 +7,14 @@
 旧 heavy.lock 的活持有者算 1 个在跑，不创建也不删除 heavy.lock。
 
 直接运行：
-  python3 -I gate.py enter <pid> [--solo] <说明>
-  python3 -I gate.py leave <pid>
-  python3 -I gate.py forks <workers 的值>
-  python3 -I gate.py quota-note <日志> [--rec <登记>] [--model <模型>]
-  python3 -I gate.py quota-wait <pid> [<登记>]
-  python3 -I gate.py quota-clear
+  python gate.py enter <pid> [--solo] <说明>
+  python gate.py leave <pid>
+  python gate.py forks <workers 的值>
+  python gate.py quota-note <日志> [--rec <登记>] [--model <模型>]
+  python gate.py quota-wait <pid> [<登记>]
+  python gate.py quota-clear
 """
-import ctypes
 import datetime
-import errno
-import fcntl
 import json
 import math
 import os
@@ -31,6 +28,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cmdparse  # noqa: E402
+import plat  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 
@@ -208,26 +206,11 @@ def effective_thresholds(mode_key, home=None, env=None):
 
 def hardware():
     """读取本机 (逻辑核数, 内存 GB)。"""
-    ncpu = os.cpu_count() or 4
-    mem_gb = 16.0
-    if sys.platform == "darwin":
-        try:
-            out = subprocess.run(
-                ["sysctl", "-n", "hw.memsize"],
-                capture_output=True, text=True, timeout=5,
-            ).stdout.strip()
-            if out.isdigit() and int(out) > 0:
-                return int(ncpu), int(out) / float(1024 ** 3)
-        except Exception:
-            pass
     try:
-        pages = os.sysconf("SC_PHYS_PAGES")
-        pgsize = os.sysconf("SC_PAGE_SIZE")
-        if pages > 0 and pgsize > 0:
-            mem_gb = (pages * pgsize) / float(1024 ** 3)
-    except (ValueError, OSError, AttributeError):
-        pass
-    return int(ncpu), mem_gb
+        mem = plat.mem_gb()
+    except OSError:
+        mem = 16.0
+    return os.cpu_count() or 4, mem
 
 
 def caps(mode, ncpu, mem_gb):
@@ -257,36 +240,6 @@ def effective_heavy_cap(mode, hw, sample_dict=None, heavy_setting="auto"):
     return caps(mode, hw[0], hw[1])["heavy"]
 
 
-def parse_vm_stat(text):
-    """解析 vm_stat 文本，返回 {'page_size': int, 'r': float|None, 'out_pages': int}。"""
-    m = re.search(r"page size of\s+(\d+)\s+bytes", text)
-    if m:
-        page_size = int(m.group(1))
-    else:
-        try:
-            page_size = int(os.sysconf("SC_PAGE_SIZE"))
-        except (ValueError, OSError, AttributeError):
-            page_size = 16384
-    vals = {}
-    for line in text.splitlines():
-        if ":" not in line:
-            continue
-        k, _, rest = line.partition(":")
-        num_m = re.match(r"\s*([0-9]+)", rest)
-        if num_m:
-            vals[k.strip().strip('"')] = int(num_m.group(1))
-    free = vals.get("Pages free", 0)
-    active = vals.get("Pages active", 0)
-    inactive = vals.get("Pages inactive", 0)
-    spec = vals.get("Pages speculative", 0)
-    comp = vals.get("Pages occupied by compressor", 0)
-    uncomp = free + active + inactive + spec
-    denom = uncomp + comp
-    r = (float(uncomp) / float(denom)) if denom > 0 else None
-    out_pages = vals.get("Pageouts", 0) + vals.get("Swapouts", 0)
-    return {"page_size": page_size, "r": r, "out_pages": out_pages}
-
-
 def sample_swap_rate(prev, now_t, out_pages, page_size):
     """根据相邻两次采样计算换出速率（MB/s），返回 (rate_or_None, next_state)。"""
     cur = {"t": float(now_t), "pages": int(out_pages), "page_size": int(page_size), "rate": None}
@@ -309,46 +262,9 @@ def sample_swap_rate(prev, now_t, out_pages, page_size):
 
 
 def _read_pressure_level():
-    if sys.platform != "darwin":
-        return None
     try:
-        out = subprocess.run(
-            ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout.strip()
-        if out.isdigit():
-            return int(out)
-    except Exception:
-        pass
-    return None
-
-
-def read_cpu_ticks():
-    """macOS 通过 ctypes 调 host_statistics 读取累计 (user, system, idle, nice) 计数；失败或非 macOS 返回 None。"""
-    if sys.platform != "darwin":
-        return None
-    try:
-        libc = ctypes.CDLL("/usr/lib/libc.dylib")
-        libc.mach_host_self.restype = ctypes.c_uint
-        libc.mach_task_self.restype = ctypes.c_uint
-        libc.mach_port_deallocate.argtypes = [ctypes.c_uint, ctypes.c_uint]
-        libc.mach_port_deallocate.restype = ctypes.c_int
-        libc.host_statistics.argtypes = [
-            ctypes.c_uint, ctypes.c_int,
-            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
-        ]
-        libc.host_statistics.restype = ctypes.c_int
-        info = (ctypes.c_uint * 4)()
-        cnt = ctypes.c_uint(4)
-        host = libc.mach_host_self()
-        try:
-            kr = libc.host_statistics(host, 3, info, ctypes.byref(cnt))
-        finally:
-            libc.mach_port_deallocate(libc.mach_task_self(), host)
-        if kr != 0 or cnt.value < 4:
-            return None
-        return (int(info[0]), int(info[1]), int(info[2]), int(info[3]))
-    except Exception:
+        return plat.mem_state()[0]
+    except OSError:
         return None
 
 
@@ -383,7 +299,7 @@ def sample_cpu_idle(prev, now_t, ticks):
 
 
 def _read_fake_sample(path):
-    """读 AGY_GATE_FAKE 指向的 JSON。文件损坏或缺失时直接抛错，触发 heavy.sh 兜底。"""
+    """读 AGY_GATE_FAKE 指向的 JSON。文件损坏或缺失时直接抛错，触发 agy-heavy 兜底。"""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
@@ -413,25 +329,18 @@ def sample(env=None):
     fake_path = cur_env.get("AGY_GATE_FAKE", "").strip()
     if fake_path:
         return _read_fake_sample(fake_path)
-    lv = _read_pressure_level()
-    if lv is None:
-        return None
     try:
-        vm_out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
-        vs = parse_vm_stat(vm_out)
-        load1 = os.getloadavg()[0]
-    except Exception:
-        return None
-    if vs["r"] is None:
+        lv, r = plat.mem_state()
+    except OSError:
         return None
     ncpu, mem_gb = hardware()
     return {
         "level": lv,
-        "r": vs["r"],
-        "load": float(load1) / float(max(1, ncpu)),
-        "cpu_ticks": read_cpu_ticks(),
-        "out_pages": vs["out_pages"],
-        "page_size": vs["page_size"],
+        "r": r,
+        "load": plat.cpu_load(),
+        "cpu_ticks": plat.cpu_ticks(),
+        "out_pages": plat.pages_out(),
+        "page_size": 4096,
         "ncpu": ncpu,
         "mem_gb": mem_gb,
     }
@@ -565,7 +474,7 @@ def _strip_env_tokens(tokens, depth=0):
         if _ENV_ASSIGN_RE.match(tk):
             i += 1
             continue
-        base = os.path.basename(tk)
+        base = cmdparse._program(tk)
         if base == "env":
             i += 1
             while i < len(toks):
@@ -631,7 +540,7 @@ def _iter_executables(tokens, depth=0):
         if _ENV_ASSIGN_RE.match(tk):
             i += 1
             continue
-        base = os.path.basename(tk)
+        base = cmdparse._program(tk)
         if base == "env":
             i += 1
             while i < len(tokens):
@@ -675,29 +584,6 @@ def is_always_heavy(argv):
         if exe in ALWAYS_HEAVY:
             return True
     return False
-
-
-def parse_time_output(text):
-    """解析 /usr/bin/time -l -o 输出，返回 {'mem': int, 'cpu': float, 'wall': float} 或 None。"""
-    if not text:
-        return None
-    mt = re.search(
-        r"([0-9]+(?:\.[0-9]+)?)\s+real\s+([0-9]+(?:\.[0-9]+)?)\s+user\s+([0-9]+(?:\.[0-9]+)?)\s+sys",
-        text,
-    )
-    mm = re.search(r"([0-9]+)\s+maximum resident set size", text)
-    mf = re.search(r"([0-9]+)\s+peak memory footprint", text)  # 含被压缩的内存，内存紧时比上面那个大得多
-    if not mt or not mm:
-        return None
-    try:
-        wall = float(mt.group(1))
-        cpu = float(mt.group(2)) + float(mt.group(3))
-        mem = max(int(mm.group(1)), int(mf.group(1)) if mf else 0)
-    except ValueError:
-        return None
-    if mem < 0 or cpu < 0 or wall < 0:
-        return None
-    return {"mem": mem, "cpu": cpu, "wall": wall}
 
 
 def cost_path(home=None):
@@ -754,20 +640,16 @@ def record_cost(root, argv, sample_cost, home=None, now=None):
         "t": cur_t,
     }
     try:
-        with open(lock_path, "a+") as lk:
-            fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-            try:
-                data = load_cost(home)
-                prev = data.get(key)
-                runs = list(prev["runs"]) if isinstance(prev, dict) else []
-                runs.append(entry_sample)
-                data[key] = {"t": cur_t, "runs": runs[-COST_MAX_RUNS:]}
-                if len(data) > COST_MAX_ENTRIES:
-                    ordered = sorted(data.items(), key=lambda kv: kv[1].get("t", 0.0))
-                    data = dict(ordered[-COST_MAX_ENTRIES:])
-                _atomic_write_json(cpath, data)
-            finally:
-                fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+        with plat.locked(lock_path):
+            data = load_cost(home)
+            prev = data.get(key)
+            runs = list(prev["runs"]) if isinstance(prev, dict) else []
+            runs.append(entry_sample)
+            data[key] = {"t": cur_t, "runs": runs[-COST_MAX_RUNS:]}
+            if len(data) > COST_MAX_ENTRIES:
+                ordered = sorted(data.items(), key=lambda kv: kv[1].get("t", 0.0))
+                data = dict(ordered[-COST_MAX_ENTRIES:])
+            _atomic_write_json(cpath, data)
         return True
     except OSError:
         return False
@@ -808,8 +690,7 @@ def _parse_ticket_name(name):
 
 def _read_json(path):
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(plat.read_text(path))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -824,7 +705,7 @@ def _atomic_write_json(path, data):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(payload)
             f.flush()
-        os.replace(tmp, path)
+        plat.replace(tmp, path)
     except Exception:
         try:
             os.remove(tmp)
@@ -845,7 +726,7 @@ def _old_heavy_holder(home=None):
     """读取旧 heavy.lock 的活持有者，绝不创建或删除 heavy.lock。"""
     hl = os.path.join(settings.home_dir(home), "heavy.lock")
     pid = _read_text(os.path.join(hl, "pid"))
-    if pid and session.alive(pid):
+    if pid and plat.same_proc(pid, _read_text(os.path.join(hl, "born"))):
         return pid, _read_text(os.path.join(hl, "who"))
     return "", ""
 
@@ -997,14 +878,15 @@ def _scan_tickets(hdir, cleanup=False):
             continue
         state, ns, pid = parsed
         path = os.path.join(hdir, name)
-        if not session.alive(pid):
+        data = _read_json(path)
+        if not plat.same_proc(pid, data.get("born")):
             if cleanup:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
             continue
-        item = {"name": name, "path": path, "state": state, "ns": ns, "pid": pid, "data": _read_json(path)}
+        item = {"name": name, "path": path, "state": state, "ns": ns, "pid": pid, "data": data}
         (waits if state == "w" else runs).append(item)
     return waits, runs
 
@@ -1193,78 +1075,17 @@ def _ticket_queued_at(item):
     return float(item["ns"]) / 1e9
 
 
-def _cpu_seconds(text):
-    """把 ps time 列（[[dd-]hh:]mm:ss[.ss]）转为秒数。"""
-    raw = text.strip()
-    days = 0
-    if "-" in raw:
-        d, raw = raw.split("-", 1)
-        days = int(d)
-    sec = 0.0
-    for part in raw.split(":"):
-        sec = sec * 60.0 + float(part)
-    return days * 86400.0 + sec
-
-
-def _peak_footprint(pids):
-    """这些进程各自用过的内存峰值之和，口径同「活动监视器」，含被压缩、换出的部分；读不到返回 None。
-    不能用 ps 的 rss：内存紧时它只剩零头（实测一个占 962 MB 的 typecheck，rss 只有 170 MB），重活会被看成轻活。"""
-    try:
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-        info = (ctypes.c_uint64 * 64)()  # struct rusage_info_v4，下标 30 是 ri_lifetime_max_phys_footprint
-        total = 0
-        for pid in pids:
-            if lib.proc_pid_rusage(int(pid), 4, ctypes.byref(info)) == 0:
-                total += int(info[30])
-            elif ctypes.get_errno() != errno.ESRCH:  # 刚退出的不算
-                return None
-        return total
-    except (OSError, AttributeError):
-        return None
-
-
 def _snapshot_proc_trees(roots):
-    """单次 ps 采样所有给定根 pid 的整棵进程树，返回 {root_pid_str: (cpu_sec, sorted_pids, 内存字节数或 None)}；ps 失败返回 None。"""
-    root_ints = {int(p) for p in roots if str(p).isdigit()}
-    if not root_ints:
-        return {}
+    """一次采样所有给定根 pid 的整棵进程树，返回 {root_pid_str: (cpu_sec, sorted_pids, 内存峰值字节数)}；看不到进程表返回 None。"""
     try:
-        out = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,time="],
-            capture_output=True, text=True, timeout=10,
-        )
-    except Exception:
+        table = plat.proc_table()
+    except OSError:
         return None
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    rows, kids = {}, {}
-    for line in out.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 3:
-            continue
-        try:
-            pid = int(parts[0])
-            ppid = int(parts[1])
-            cpu = _cpu_seconds(parts[2])
-        except ValueError:
-            continue
-        rows[pid] = cpu
-        kids.setdefault(ppid, []).append(pid)
     result = {}
-    for root in root_ints:
-        if root not in rows:
-            continue
-        seen = set()
-        stack = [root]
-        while stack:
-            cur = stack.pop()
-            if cur in seen or cur not in rows:
-                continue
-            seen.add(cur)
-            stack.extend(kids.get(cur, ()))
-        if seen:
-            pids_sorted = sorted(seen)
-            result[str(root)] = (sum(rows[p] for p in pids_sorted), pids_sorted, _peak_footprint(pids_sorted))
+    for root in {int(p) for p in roots if str(p).isdigit()}:
+        pids = sorted(plat.tree(root, table))
+        if pids:
+            result[str(root)] = (sum(plat.cpu_time(p) for p in pids), pids, plat.peak_mem(pids))
     return result
 
 
@@ -1450,6 +1271,8 @@ def _prepare_sample(hdir, now_wall, env):
         hw = (s["ncpu"], s["mem_gb"])
     else:
         rate = _update_swap_state(hdir, now_wall, s)
+        if s["level"] == 1 and s["r"] >= 0.5:
+            rate = 0.0  # 内存不紧时 Windows 也会提前把内容写进页面文件，不是真的在换页
         hw = (s["ncpu"], s["mem_gb"])
     if "cpu_idle" not in s and s.get("cpu_ticks") is not None:
         s["cpu_idle"] = _update_cpu_idle_state(hdir, now_wall, s["cpu_ticks"])
@@ -1477,7 +1300,7 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
     stuck_sec, _stuck_cpu = _stuck_thresholds(env=env)
     gate_lock = os.path.join(hdir, ".gate")
     data = {
-        "who": who, "cmd": cmd_desc, "solo": bool(solo), "light": is_light,
+        "who": who, "born": plat.born(spid), "cmd": cmd_desc, "solo": bool(solo), "light": is_light,
         "est": est_val, "queued_at": time.time(), "why": "queued",
     }
 
@@ -1517,24 +1340,116 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
             starve_sec = current_solo_wait(home=home, env=env)
             next_sleep = _rank_poll_interval(0, env=env)
 
-            with open(gate_lock, "a+") as lk:
-                fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-                try:
-                    waits, runs = _scan_tickets(hdir, cleanup=True)
-                    heavy_runs = [item for item in runs if not bool(item["data"].get("light"))]
-                    light_runs = [item for item in runs if bool(item["data"].get("light"))]
-                    heavy_waits = _sort_heavy_waits([item for item in waits if not bool(item["data"].get("light"))], home=home)
-                    light_waits = [item for item in waits if bool(item["data"].get("light"))]
-                    now_wall = time.time()
-                    waited = time.monotonic() - start_t
+            with plat.locked(gate_lock):
+                waits, runs = _scan_tickets(hdir, cleanup=True)
+                heavy_runs = [item for item in runs if not bool(item["data"].get("light"))]
+                light_runs = [item for item in runs if bool(item["data"].get("light"))]
+                heavy_waits = _sort_heavy_waits([item for item in waits if not bool(item["data"].get("light"))], home=home)
+                light_waits = [item for item in waits if bool(item["data"].get("light"))]
+                now_wall = time.time()
+                waited = time.monotonic() - start_t
 
-                    if is_light:
-                        l_idx = next((i for i, item in enumerate(light_waits) if item["name"] == my_name), None)
-                        if l_idx is None:
-                            return 1
-                        next_sleep = _rank_poll_interval(l_idx, env=env)
-                        if l_idx > 0:
-                            why = f"{l_idx} ahead (light)"
+                if is_light:
+                    l_idx = next((i for i, item in enumerate(light_waits) if item["name"] == my_name), None)
+                    if l_idx is None:
+                        return 1
+                    next_sleep = _rank_poll_interval(l_idx, env=env)
+                    if l_idx > 0:
+                        why = f"{l_idx} ahead (light)"
+                        if data.get("why") != why:
+                            data["why"] = why
+                            _atomic_write_json(my_path, data)
+                        if not printed_wait:
+                            print(f"Waiting for heavy slot: {why}", flush=True)
+                            printed_wait = True
+                    else:
+                        s, rate, hw = _prepare_sample(hdir, now_wall, env)
+                        light_cap = max(1, int(hw[0]) * 3)
+                        allowed, why = decide(
+                            T, s, rate, 0, False, False, 0, 0.0, light_cap,
+                            light=True, light_running=len(light_runs), light_cap=light_cap,
+                        )
+                        if allowed:
+                            data["why"] = ""
+                            data["started_at"] = now_wall
+                            _atomic_write_json(my_path, data)
+                            plat.replace(my_path, run_path)
+                            promoted = True
+                            return 0
+                        if data.get("why") != why:
+                            data["why"] = why
+                            _atomic_write_json(my_path, data)
+                        if not printed_wait:
+                            print(f"Waiting for heavy slot: {why}", flush=True)
+                            printed_wait = True
+                        if rate is None and why in ("swapping", "memory tight and swapping"):
+                            next_sleep = min(next_sleep, 1.0)
+                else:
+                    idx = next((i for i, item in enumerate(heavy_waits) if item["name"] == my_name), None)
+                    if idx is None:
+                        return 1
+                    next_sleep = _rank_poll_interval(idx, env=env)
+
+                    ahead = heavy_waits[:idx]
+                    ahead_normal = [w for w in ahead if not bool(w["data"].get("solo"))]
+
+                    def _demote_solo():
+                        nonlocal effective_solo, printed_demote
+                        if not effective_solo:
+                            return
+                        effective_solo = False
+                        data["solo"] = False
+                        data["was_solo"] = True
+                        _atomic_write_json(my_path, data)
+                        if not printed_demote:
+                            print("没等到安静，和别的任务一起跑，计时结果可能偏慢", flush=True)
+                            printed_demote = True
+
+                    if effective_solo and waited >= starve_sec and ahead:
+                        _demote_solo()
+
+                    old_pid, old_who = _old_heavy_holder(home=home)
+                    old_started = _old_heavy_started_at(home=home) if old_pid else 0.0
+                    if (effective_solo and ahead) or (not effective_solo and ahead_normal):
+                        ahead_list = ahead if effective_solo else ahead_normal
+                        why = _blocker_summary(ahead_list, now_wall, queued_mode=True)
+                        if data.get("why") != why:
+                            data["why"] = why
+                            _atomic_write_json(my_path, data)
+                        if not printed_wait:
+                            print(f"Waiting for heavy slot: {why}", flush=True)
+                            printed_wait = True
+                    else:
+                        cpu_entries = [(item["name"], item["pid"]) for item in heavy_runs]
+                        if old_pid:
+                            cpu_entries.append((f"legacy.{old_pid}", old_pid))
+                        cpu_states = update_cpu_stuck(
+                            hdir, cpu_entries, now_wall, env=env,
+                            min_interval=min(stuck_sec * 0.4, 4.0),
+                        )
+                        active_runs = [item for item in heavy_runs if not _is_entry_stuck(cpu_states, item["name"])]
+                        old_active = bool(old_pid) and not _is_entry_stuck(cpu_states, f"legacy.{old_pid}")
+                        total_running = len(active_runs) + (1 if old_active else 0)
+                        # 跑起来才知道很轻的（比如单线程跑很久的脚本）不占名额；独占的计时准确要紧，照占
+                        lite_n = sum(
+                            1 for item in active_runs
+                            if _is_entry_lite(cpu_states, item["name"]) and not bool(item["data"].get("solo"))
+                        )
+                        running = total_running - lite_n
+                        # 独占任务在跑时，只拦到它开跑满 starve_sec 秒为止
+                        active_solo_runs = [
+                            item for item in active_runs
+                            if bool(item["data"].get("solo")) and (now_wall - _ticket_started_at(item)) < starve_sec
+                        ]
+                        solo_busy = bool(active_solo_runs)
+
+                        if effective_solo and total_running > 0 and waited >= starve_sec:
+                            _demote_solo()
+
+                        if effective_solo and total_running > 0:
+                            old_holder = (old_who, old_started) if old_active else None
+                            blocker = _blocker_summary(active_runs, now_wall, old_holder=old_holder)
+                            why = f"exclusive job; {blocker}" if blocker else "exclusive job, waiting for running jobs"
                             if data.get("why") != why:
                                 data["why"] = why
                                 _atomic_write_json(my_path, data)
@@ -1543,18 +1458,35 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
                                 printed_wait = True
                         else:
                             s, rate, hw = _prepare_sample(hdir, now_wall, env)
-                            light_cap = max(1, int(hw[0]) * 3)
-                            allowed, why = decide(
-                                T, s, rate, 0, False, False, 0, 0.0, light_cap,
-                                light=True, light_running=len(light_runs), light_cap=light_cap,
+                            cap = effective_heavy_cap(mode_key, hw, s, heavy_setting)
+                            reserved_bytes = sum(
+                                _ticket_est_bytes(item)
+                                for item in active_runs
+                                if (now_wall - _ticket_started_at(item)) < MEM_RESERVE_SEC
                             )
+                            if lite_n and total_running >= cap:
+                                allowed, why = False, f"at cap {cap}"  # 总数照样不超过上限
+                            else:
+                                allowed, why = decide(
+                                    T, s, rate, running, solo_busy, effective_solo,
+                                    reserved_bytes, waited, cap, solo_wait=starve_sec,
+                                )
                             if allowed:
                                 data["why"] = ""
                                 data["started_at"] = now_wall
                                 _atomic_write_json(my_path, data)
-                                os.replace(my_path, run_path)
+                                plat.replace(my_path, run_path)
                                 promoted = True
                                 return 0
+                            old_holder = (old_who, old_started) if old_active else None
+                            if why == "exclusive job, waiting for running jobs":
+                                blocker = _blocker_summary(active_solo_runs, now_wall) if active_solo_runs else _blocker_summary(active_runs, now_wall, old_holder=old_holder)
+                                if blocker:
+                                    why = f"exclusive job; {blocker}"
+                            elif why.startswith("at cap ") or why.startswith("memory pressure warning (at cap "):
+                                blocker = _blocker_summary(active_runs, now_wall, old_holder=old_holder)
+                                if blocker:
+                                    why = f"{why}; {blocker}"
                             if data.get("why") != why:
                                 data["why"] = why
                                 _atomic_write_json(my_path, data)
@@ -1563,119 +1495,6 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
                                 printed_wait = True
                             if rate is None and why in ("swapping", "memory tight and swapping"):
                                 next_sleep = min(next_sleep, 1.0)
-                    else:
-                        idx = next((i for i, item in enumerate(heavy_waits) if item["name"] == my_name), None)
-                        if idx is None:
-                            return 1
-                        next_sleep = _rank_poll_interval(idx, env=env)
-
-                        ahead = heavy_waits[:idx]
-                        ahead_normal = [w for w in ahead if not bool(w["data"].get("solo"))]
-
-                        def _demote_solo():
-                            nonlocal effective_solo, printed_demote
-                            if not effective_solo:
-                                return
-                            effective_solo = False
-                            data["solo"] = False
-                            data["was_solo"] = True
-                            _atomic_write_json(my_path, data)
-                            if not printed_demote:
-                                print("没等到安静，和别的任务一起跑，计时结果可能偏慢", flush=True)
-                                printed_demote = True
-
-                        if effective_solo and waited >= starve_sec and ahead:
-                            _demote_solo()
-
-                        old_pid, old_who = _old_heavy_holder(home=home)
-                        old_started = _old_heavy_started_at(home=home) if old_pid else 0.0
-                        if (effective_solo and ahead) or (not effective_solo and ahead_normal):
-                            ahead_list = ahead if effective_solo else ahead_normal
-                            why = _blocker_summary(ahead_list, now_wall, queued_mode=True)
-                            if data.get("why") != why:
-                                data["why"] = why
-                                _atomic_write_json(my_path, data)
-                            if not printed_wait:
-                                print(f"Waiting for heavy slot: {why}", flush=True)
-                                printed_wait = True
-                        else:
-                            cpu_entries = [(item["name"], item["pid"]) for item in heavy_runs]
-                            if old_pid:
-                                cpu_entries.append((f"legacy.{old_pid}", old_pid))
-                            cpu_states = update_cpu_stuck(
-                                hdir, cpu_entries, now_wall, env=env,
-                                min_interval=min(stuck_sec * 0.4, 4.0),
-                            )
-                            active_runs = [item for item in heavy_runs if not _is_entry_stuck(cpu_states, item["name"])]
-                            old_active = bool(old_pid) and not _is_entry_stuck(cpu_states, f"legacy.{old_pid}")
-                            total_running = len(active_runs) + (1 if old_active else 0)
-                            # 跑起来才知道很轻的（比如单线程跑很久的脚本）不占名额；独占的计时准确要紧，照占
-                            lite_n = sum(
-                                1 for item in active_runs
-                                if _is_entry_lite(cpu_states, item["name"]) and not bool(item["data"].get("solo"))
-                            )
-                            running = total_running - lite_n
-                            # 独占任务在跑时，只拦到它开跑满 starve_sec 秒为止
-                            active_solo_runs = [
-                                item for item in active_runs
-                                if bool(item["data"].get("solo")) and (now_wall - _ticket_started_at(item)) < starve_sec
-                            ]
-                            solo_busy = bool(active_solo_runs)
-
-                            if effective_solo and total_running > 0 and waited >= starve_sec:
-                                _demote_solo()
-
-                            if effective_solo and total_running > 0:
-                                old_holder = (old_who, old_started) if old_active else None
-                                blocker = _blocker_summary(active_runs, now_wall, old_holder=old_holder)
-                                why = f"exclusive job; {blocker}" if blocker else "exclusive job, waiting for running jobs"
-                                if data.get("why") != why:
-                                    data["why"] = why
-                                    _atomic_write_json(my_path, data)
-                                if not printed_wait:
-                                    print(f"Waiting for heavy slot: {why}", flush=True)
-                                    printed_wait = True
-                            else:
-                                s, rate, hw = _prepare_sample(hdir, now_wall, env)
-                                cap = effective_heavy_cap(mode_key, hw, s, heavy_setting)
-                                reserved_bytes = sum(
-                                    _ticket_est_bytes(item)
-                                    for item in active_runs
-                                    if (now_wall - _ticket_started_at(item)) < MEM_RESERVE_SEC
-                                )
-                                if lite_n and total_running >= cap:
-                                    allowed, why = False, f"at cap {cap}"  # 总数照样不超过上限
-                                else:
-                                    allowed, why = decide(
-                                        T, s, rate, running, solo_busy, effective_solo,
-                                        reserved_bytes, waited, cap, solo_wait=starve_sec,
-                                    )
-                                if allowed:
-                                    data["why"] = ""
-                                    data["started_at"] = now_wall
-                                    _atomic_write_json(my_path, data)
-                                    os.replace(my_path, run_path)
-                                    promoted = True
-                                    return 0
-                                old_holder = (old_who, old_started) if old_active else None
-                                if why == "exclusive job, waiting for running jobs":
-                                    blocker = _blocker_summary(active_solo_runs, now_wall) if active_solo_runs else _blocker_summary(active_runs, now_wall, old_holder=old_holder)
-                                    if blocker:
-                                        why = f"exclusive job; {blocker}"
-                                elif why.startswith("at cap ") or why.startswith("memory pressure warning (at cap "):
-                                    blocker = _blocker_summary(active_runs, now_wall, old_holder=old_holder)
-                                    if blocker:
-                                        why = f"{why}; {blocker}"
-                                if data.get("why") != why:
-                                    data["why"] = why
-                                    _atomic_write_json(my_path, data)
-                                if not printed_wait:
-                                    print(f"Waiting for heavy slot: {why}", flush=True)
-                                    printed_wait = True
-                                if rate is None and why in ("swapping", "memory tight and swapping"):
-                                    next_sleep = min(next_sleep, 1.0)
-                finally:
-                    fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
 
             _sleep_interruptible(next_sleep, spid, stop_box)
     finally:
@@ -1880,7 +1699,7 @@ def parse_usage_reset(json_text, model="", now=None):
 def probe_usage_reset(model="", now=None, env=None):
     """尝试跑一次 agy usage --json 查重置时间；失败或不存在返回 None。"""
     try:
-        r = subprocess.run(
+        r = plat.run_tool(
             ["agy", "usage", "--json"],
             capture_output=True, text=True, timeout=10, env=env,
         )
@@ -1925,8 +1744,7 @@ def quota_note(log_path, rec_path="", model="", home=None, env=None, now=None):
     summary = f"{st}/{ec}"
     if rec_path:
         try:
-            with open(rec_path, "a", encoding="utf-8") as f:
-                f.write(f"err={summary}\n")
+            plat.append(rec_path, f"err={summary}\n")
         except OSError:
             pass
     if not is_quota_error(err):
@@ -1988,8 +1806,7 @@ def net_note(log_path, rec_path=""):
         summary = "not_started" if NET_BLIND_RE.search(recent) else "network_error"
     if rec_path:
         try:
-            with open(rec_path, "a", encoding="utf-8") as f:
-                f.write(f"err=net/{summary}\n")
+            plat.append(rec_path, f"err=net/{summary}\n")
         except OSError:
             pass
     return {"is_net": True, "err": summary}
@@ -2014,7 +1831,7 @@ def net_check(env=None, timeout=3.0):
     fake_cmd = str(cur_env.get("AGY_NET_CHECK_CMD", "")).strip()
     if fake_cmd:
         try:
-            r = subprocess.run(["sh", "-c", fake_cmd], capture_output=True, timeout=10, env=cur_env)
+            r = subprocess.run(fake_cmd, shell=True, capture_output=True, timeout=10, env=cur_env)
             return r.returncode == 0
         except Exception:
             return False
@@ -2049,8 +1866,7 @@ def _wait_loop_with_rec(owner_pid, rec_path, wait_tag, banner, ready_fn, poll, m
     try:
         if rec_path and os.path.exists(rec_path):
             try:
-                with open(rec_path, "a", encoding="utf-8") as f:
-                    f.write(f"wait={wait_tag}:{spid}\n")
+                plat.append(rec_path, f"wait={wait_tag}:{spid}\n")
                 wrote_wait = True
             except OSError:
                 pass
@@ -2084,8 +1900,7 @@ def _wait_loop_with_rec(owner_pid, rec_path, wait_tag, banner, ready_fn, poll, m
                 pass
         if wrote_wait and rec_path and os.path.exists(rec_path):
             try:
-                with open(rec_path, "a", encoding="utf-8") as f:
-                    f.write("wait=\n")
+                plat.append(rec_path, "wait=\n")
             except OSError:
                 pass
 
@@ -2287,35 +2102,6 @@ def main(argv):
             est_bytes = DEFAULT_EST_MEM_BYTES
         who = os.environ.get("AGY_CODE") or session.caller_label()
         return enter(pid, cmd_desc=desc, solo=solo, who=who, light=light, est_bytes=est_bytes)
-    if cmd == "record":
-        args = argv[2:]
-        cmd_argv = []
-        if "--" in args:
-            sep_i = args.index("--")
-            cmd_argv = args[sep_i + 1:]
-            args = args[:sep_i]
-        root = ""
-        time_file = ""
-        i = 0
-        while i < len(args):
-            if args[i] == "--root" and i + 1 < len(args):
-                root = args[i + 1]
-                i += 2
-            elif args[i] == "--time" and i + 1 < len(args):
-                time_file = args[i + 1]
-                i += 2
-            else:
-                i += 1
-        if not time_file or not cmd_argv:
-            return 0
-        try:
-            with open(time_file, encoding="utf-8", errors="replace") as f:
-                parsed = parse_time_output(f.read())
-        except OSError:
-            return 0
-        if parsed is not None:
-            record_cost(root, cmd_argv, parsed)
-        return 0
     if cmd == "leave":
         if len(argv) < 3:
             print("Usage: gate.py leave <pid>", file=sys.stderr)
@@ -2390,4 +2176,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    plat.setup()
     sys.exit(main(sys.argv))
