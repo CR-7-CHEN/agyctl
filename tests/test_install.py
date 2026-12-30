@@ -1,16 +1,20 @@
-"""install.cmd 与 scripts/install.py 全路径测试（隔离家目录与 AGY_HOME）。"""
-import _winapi
+"""install.sh 与 scripts/install.py 全路径测试（隔离 HOME 与 AGY_HOME）。"""
+import fcntl
 import os
+import pty
+import select
+import shutil
+import struct
 import subprocess
 import sys
+import termios
 import time
 import unittest
 
 from tests import helpers
-from tests.conpty import Pty
 
 REPO_DIR = os.path.dirname(helpers.SCRIPTS_DIR)
-INSTALL = [sys.executable, "-X", "utf8", os.path.join(helpers.SCRIPTS_DIR, "install.py")]
+INSTALL_SH = os.path.join(REPO_DIR, "install.sh")
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import install  # noqa: E402
 import i18n  # noqa: E402
@@ -18,10 +22,76 @@ import settings  # noqa: E402
 
 
 def _make_stub_cmd(bin_dir, name):
-    path = os.path.join(bin_dir, name + ".cmd")
+    path = os.path.join(bin_dir, name)
     with open(path, "w", encoding="utf-8") as f:
-        f.write("@exit 0\n")
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(path, 0o755)
     return path
+
+
+def _make_python_only_path(bin_dir):
+    """构造只含 python3 与基础 POSIX 工具（不含 agy/codex/claude）的 PATH。"""
+    py = shutil.which("python3")
+    if py:
+        dest = os.path.join(bin_dir, "python3")
+        if not os.path.exists(dest):
+            os.symlink(py, dest)
+    for cmd in ("readlink", "dirname", "pwd", "sh"):
+        src = shutil.which(cmd)
+        if src:
+            dest = os.path.join(bin_dir, cmd)
+            if not os.path.exists(dest):
+                os.symlink(src, dest)
+    return bin_dir
+
+
+def _read_pty_until(fd, needle, timeout=120.0):
+    buf = b""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if needle.encode("utf-8") in buf:
+            break
+    else:
+        raise AssertionError(f"没等到「{needle}」：{buf!r}")
+    return buf.decode("utf-8", "replace")
+
+
+def _drain_pty(fd, proc, timeout=120.0):
+    buf = b""
+    deadline = time.time() + timeout
+    while proc.poll() is None and time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    while True:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if not r:
+            break
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return buf.decode("utf-8", "replace")
 
 
 class InstallTest(unittest.TestCase):
@@ -30,6 +100,7 @@ class InstallTest(unittest.TestCase):
         self.agy_home = helpers.make_temp_dir("agy-inst-state-")
         self.fake_bin = helpers.make_temp_dir("agy-inst-bin-")
         self.py_bin = helpers.make_temp_dir("agy-inst-pybin-")
+        _make_python_only_path(self.py_bin)
 
     def tearDown(self):
         helpers.rmtree_safe(self.user_home)
@@ -39,8 +110,7 @@ class InstallTest(unittest.TestCase):
 
     def _env(self, path=None, extra=None):
         env = {
-            "SYSTEMROOT": os.environ["SYSTEMROOT"],
-            "USERPROFILE": self.user_home,
+            "HOME": self.user_home,
             "AGY_HOME": self.agy_home,
             "PATH": path if path is not None else self.py_bin,
             "TERM": "xterm-256color",
@@ -56,7 +126,7 @@ class InstallTest(unittest.TestCase):
 
     def _run_install(self, args=(), env=None, input_text=""):
         return subprocess.run(
-            [*INSTALL, *args],
+            [INSTALL_SH, *args],
             cwd=self.user_home,
             env=env or self._env(),
             input=input_text,
@@ -76,15 +146,16 @@ class InstallTest(unittest.TestCase):
         r = self._run_install(["--lang", "zh"], env=self._env(path=full_path))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(settings.load_file(self.agy_home).get("AGY_LANG"), "zh")
-        exe = os.path.join(local_bin, "agyctl.exe")
-        v = subprocess.run([exe, "help"], env=self._env(path=full_path), capture_output=True, text=True, timeout=120)
-        self.assertEqual((v.returncode, "agyctl —" in v.stdout), (0, True), v.stdout + v.stderr)
+        self.assertEqual(
+            os.path.realpath(os.path.join(local_bin, "agyctl")),
+            os.path.realpath(os.path.join(REPO_DIR, "scripts", "agyctl")),
+        )
         for h in (".claude", ".codex", ".gemini"):
             link = os.path.join(self.user_home, h, "skills", "agy")
-            self.assertTrue(os.path.isfile(os.path.join(link, "scripts", "agy-run.exe")))
+            self.assertTrue(os.path.islink(link))
             self.assertEqual(os.path.realpath(link), os.path.realpath(REPO_DIR))
-        self.assertNotIn(helpers.plat.slash(self.user_home), helpers.plat.slash(r.stdout))
-        self.assertIn("~/.local/bin/agyctl.exe", r.stdout)
+        self.assertNotIn(self.user_home, r.stdout)
+        self.assertIn("~/.local/bin/agyctl", r.stdout)
         self.assertIn("✓ 已找到 agy", r.stdout)
         self.assertIn("✓ 已找到 codex", r.stdout)
         self.assertIn("✓ 已找到 claude", r.stdout)
@@ -111,7 +182,7 @@ class InstallTest(unittest.TestCase):
         self._mk_hosts()
         local_bin = os.path.join(self.user_home, ".local", "bin")
         os.makedirs(local_bin, exist_ok=True)
-        existing_bin = os.path.join(local_bin, "agyctl.exe")
+        existing_bin = os.path.join(local_bin, "agyctl")
         with open(existing_bin, "w", encoding="utf-8") as f:
             f.write("keep-me")
 
@@ -122,30 +193,28 @@ class InstallTest(unittest.TestCase):
         with open(marker, "w", encoding="utf-8") as f:
             f.write("dir-marker")
 
-        # .codex 联接到别处
+        # .codex 是指向别处的软链接
         other_dir = helpers.make_temp_dir("agy-inst-other-")
         self.addCleanup(helpers.rmtree_safe, other_dir)
         codex_skills = os.path.join(self.user_home, ".codex", "skills")
         os.makedirs(codex_skills, exist_ok=True)
         codex_skill = os.path.join(codex_skills, "agy")
-        _winapi.CreateJunction(other_dir, codex_skill)
+        os.symlink(other_dir, codex_skill)
 
-        # .gemini 联接的目标已经没了
+        # .gemini 是坏软链接
         gemini_skills = os.path.join(self.user_home, ".gemini", "skills")
         os.makedirs(gemini_skills, exist_ok=True)
         gemini_skill = os.path.join(gemini_skills, "agy")
-        gone = helpers.make_temp_dir("agy-inst-gone-")
-        _winapi.CreateJunction(gone, gemini_skill)
-        os.rmdir(gone)
+        os.symlink(os.path.join(self.user_home, "does-not-exist"), gemini_skill)
 
         r = self._run_install(["--lang", "zh"])
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(existing_bin, encoding="utf-8") as f:
             self.assertEqual(f.read(), "keep-me")
         self.assertTrue(os.path.isfile(marker))
-        self.assertEqual(os.path.realpath(codex_skill), os.path.realpath(other_dir))
-        self.assertTrue(os.path.lexists(gemini_skill))
-        self.assertFalse(os.path.exists(gemini_skill))
+        self.assertEqual(os.readlink(codex_skill), other_dir)
+        self.assertTrue(os.path.islink(gemini_skill))
+        self.assertEqual(os.readlink(gemini_skill), os.path.join(self.user_home, "does-not-exist"))
         self.assertEqual(r.stdout.count("已有别的文件，未覆盖"), 4, r.stdout)
 
     def test_source_dir_inside_host_counts_as_ready(self):
@@ -155,6 +224,7 @@ class InstallTest(unittest.TestCase):
         lines = []
         install._link_skills(repo, self.user_home, "zh", lines)
         self.assertEqual(lines[0], "✓ " + i18n.t("inst.skill_ok", "zh", dest="~/.claude/skills/agy"))
+        self.assertFalse(os.path.islink(repo))
         self.assertEqual(os.path.realpath(os.path.join(self.user_home, ".codex", "skills", "agy")), os.path.realpath(repo))
 
     def test_missing_hosts_skipped(self):
@@ -162,7 +232,7 @@ class InstallTest(unittest.TestCase):
         self._mk_hosts((".claude",))
         r = self._run_install(["--lang", "zh"])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(os.path.realpath(os.path.join(self.user_home, ".claude", "skills", "agy")), os.path.realpath(REPO_DIR))
+        self.assertTrue(os.path.islink(os.path.join(self.user_home, ".claude", "skills", "agy")))
         self.assertFalse(os.path.exists(os.path.join(self.user_home, ".codex")))
         self.assertFalse(os.path.exists(os.path.join(self.user_home, ".gemini")))
         self.assertEqual(r.stdout.count("没装这个宿主"), 2, r.stdout)
@@ -171,15 +241,17 @@ class InstallTest(unittest.TestCase):
         self._mk_hosts()
         r = self._run_install(["--lang", "zh"], env=self._env(path=self.py_bin))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('[Environment]::SetEnvironmentVariable("Path", "$HOME\\.local\\bin;"', r.stdout)
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', r.stdout)
         self.assertIn("– 没找到 agy：", r.stdout)
         self.assertIn("– 没找到 codex：", r.stdout)
         self.assertIn("– 没找到 claude：", r.stdout)
+        for rc_name in (".zshrc", ".bashrc", ".profile"):
+            self.assertFalse(os.path.exists(os.path.join(self.user_home, rc_name)))
 
         # 英文缺 PATH 和缺依赖
         r_en = self._run_install(["--lang", "en"], env=self._env(path=self.py_bin))
         self.assertEqual(r_en.returncode, 0, r_en.stderr)
-        self.assertIn('[Environment]::SetEnvironmentVariable("Path", "$HOME\\.local\\bin;"', r_en.stdout)
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', r_en.stdout)
         self.assertIn("– Missing agy:", r_en.stdout)
         self.assertIn("– Missing codex:", r_en.stdout)
         self.assertIn("– Missing claude:", r_en.stdout)
@@ -217,16 +289,39 @@ class InstallTest(unittest.TestCase):
         self.assertIn("> English", en_screen)
         self.assertNotIn("> 中文", en_screen)
 
-    def _run_pty_keys(self, key_seq, locale="zh_CN.UTF-8"):
-        p = Pty(INSTALL, cwd=self.user_home, env=self._env(extra={"LANG": locale}))
-        self.addCleanup(p.close)
-        p.until("Choose language")
-        for item in key_seq:
-            time.sleep(0.3)
-            p.write(item)
-        return p.wait(120), p.text
+    def _run_pty_keys(self, key_seq, locale="zh_CN.UTF-8", expect_needle="选择语言 / Choose language"):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        before = termios.tcgetattr(slave)
+        env = self._env(extra={"LANG": locale})
+        proc = subprocess.Popen(
+            [INSTALL_SH], cwd=self.user_home, env=env,
+            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+        )
+        try:
+            out = _read_pty_until(master, expect_needle)
+            for item in key_seq:
+                time.sleep(0.08)
+                os.write(master, item)
+            out += _drain_pty(master, proc)
+            rc = proc.wait(timeout=120)
+            after = termios.tcgetattr(slave)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=120)
+            os.close(slave)
+            os.close(master)
+        # macOS 内核在退出 raw 模式恢复 ICANON 时会置 PENDIN (0x20000000) 状态位
+        pendin = getattr(termios, "PENDIN", 0x20000000)
+        norm_before = list(before)
+        norm_after = list(after)
+        norm_before[3] &= ~pendin
+        norm_after[3] &= ~pendin
+        self.assertEqual(norm_before, norm_after, "terminal termios state was not restored")
+        return rc, out
 
-    def test_pty_arrow_keys_and_cancel(self):
+    def test_pty_arrow_keys_and_cancel_restore_termios(self):
         self._mk_hosts()
         # 1. 中文环境默认中文，按 \x1b[B 下移选 English
         rc, out = self._run_pty_keys([b"\x1b[B", b"\r"], locale="zh_CN.UTF-8")
@@ -240,12 +335,12 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(settings.load_file(self.agy_home).get("AGY_LANG"), "zh")
         self.assertIn("界面语言已设为中文。", out)
 
-        # 3. 下移到 English 再上移回中文（当前全机已是 zh）
-        rc, out = self._run_pty_keys([b"\x1b[B", b"\x1b[A", b"\r"], locale="en_US.UTF-8")
+        # 3. 应用光标模式 \x1bOB / \x1bOA（当前全机已是 zh，\x1bOB 到 English，\x1bOA 回 中文）
+        rc, out = self._run_pty_keys([b"\x1bOB", b"\x1bOA", b"\r"], locale="en_US.UTF-8")
         self.assertEqual(rc, 0, out)
         self.assertEqual(settings.load_file(self.agy_home).get("AGY_LANG"), "zh")
 
-        # 4. Esc 取消不改设置不装东西（清空 AGY_HOME/settings 先）
+        # 4. Esc 取消不改设置不建软链接（清空 AGY_HOME/settings 先）
         settings.save_file({}, home=self.agy_home)
         clean_home = helpers.make_temp_dir("agy-inst-cancel-")
         self.addCleanup(helpers.rmtree_safe, clean_home)
@@ -262,6 +357,35 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(settings.load_file(self.agy_home), {})
         finally:
             self.user_home = orig_home
+
+    def test_install_bars_font_temp_home_and_idempotent(self):
+        tmp_home = helpers.make_temp_dir("agy-inst-font-")
+        self.addCleanup(helpers.rmtree_safe, tmp_home)
+        dest = os.path.join(tmp_home, "Library", "Fonts", "agyctl-bars.ttf")
+        # 1) macOS 首次安装：复制并提示路径与删除还原
+        lines1 = []
+        install._install_bars_font(REPO_DIR, tmp_home, "zh", lines1, platform="darwin")
+        self.assertTrue(os.path.isfile(dest))
+        with open(os.path.join(REPO_DIR, "assets", "agyctl-bars.ttf"), "rb") as f:
+            src_bytes = f.read()
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), src_bytes)
+        self.assertTrue(any("~/Library/Fonts/agyctl-bars.ttf" in ln and "删掉" in ln for ln in lines1), lines1)
+
+        # 2) 内容相同不重写
+        os.utime(dest, (1700000000, 1700000000))
+        lines2 = []
+        install._install_bars_font(REPO_DIR, tmp_home, "zh", lines2, platform="darwin")
+        self.assertEqual(int(os.stat(dest).st_mtime), 1700000000)
+        self.assertTrue(any("已就位" in ln for ln in lines2), lines2)
+
+        # 3) 非 macOS 跳过
+        linux_home = helpers.make_temp_dir("agy-inst-linux-")
+        self.addCleanup(helpers.rmtree_safe, linux_home)
+        lines3 = []
+        install._install_bars_font(REPO_DIR, linux_home, "zh", lines3, platform="linux")
+        self.assertFalse(os.path.exists(os.path.join(linux_home, "Library", "Fonts", "agyctl-bars.ttf")))
+        self.assertTrue(any("跳过" in ln for ln in lines3), lines3)
 
 
 if __name__ == "__main__":

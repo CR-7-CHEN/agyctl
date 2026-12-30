@@ -79,7 +79,7 @@ class ReworkTest(unittest.TestCase):
         for msg in (rework.stop(self.state, 3, "a-1"), rework.check(self.state, 3, ["a-1-fix4"])):
             self.assertIn("a-1 返工 3 轮还没过", msg)
             self.assertIn("不用问用户", msg)
-            self.assertIn(helpers.plat.join(self.state, "leftover.md"), msg)
+            self.assertIn(os.path.join(self.state, "leftover.md"), msg)
         # 同一件需求的其他批照常派、照常返工
         self.assertEqual(rework.check(self.state, 3, ["a-2"]), "")
         self.assertEqual(rework.check(self.state, 3, ["a-2-fix1"]), "")
@@ -159,7 +159,7 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(rework.plan_brief(self.state, "a-1-fix2", rev), "a-1-replan")
         self.assertEqual(rework.plan_brief(self.state, "a-1", rev), "a-1-replan2", "上次的方案留着")
         plan = self._text("a-1-replan.md")
-        self.assertIn("- a-1：说明 " + helpers.plat.join(self.state, "a-1.md"), plan)
+        self.assertIn("- a-1：说明 " + os.path.join(self.state, "a-1.md"), plan)
         self.assertIn("- a-1-fix2：说明 ", plan)
         self.assertIn("  - 原因：漏了分支", plan)
         rework.brief(self.state, "a-1", "a-1-fix3", "replan", rev, "/st/a-1-replan.plan.md")

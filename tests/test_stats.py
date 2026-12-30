@@ -240,7 +240,7 @@ class CliTest(unittest.TestCase):
         env = helpers.clean_env(home, extra={"AGY_LANG": "en", "SSH_CONNECTION": "1"})
         out = {}
         for cmd in ("stats", "star", "issue", "pr", "version", "--version"):
-            r = subprocess.run([*helpers.script("agyctl"), cmd], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            r = subprocess.run([AGYCTL, cmd], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
             self.assertEqual(r.returncode, 0, f"{cmd}: {r.stderr}")
             out[cmd] = r.stdout + r.stderr
         self.assertIn("Today", out["stats"])

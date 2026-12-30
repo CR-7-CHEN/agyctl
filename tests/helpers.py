@@ -1,20 +1,17 @@
 """测试公共辅助：干净环境、临时 git 仓库、假 agy/codex 可执行文件、进程清理。"""
 import contextlib
-import ctypes
 import io
 import json
 import os
 import shutil
+import signal
+import stat
 import subprocess
-import sys
 import tempfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 SCRIPTS_BIN = os.path.join(SCRIPTS_DIR, "bin")
-sys.path.insert(0, SCRIPTS_DIR)
-import plat  # noqa: E402
-
 # 要送审的批次说明必须有这两样，不然派活前就被拦下
 CASES = "\n- 用例：跑一遍 → 成功\n\n## 真实环境验收\n不需要：测试用的说明\n\n用户原话：「跑通就行」\n"
 
@@ -75,54 +72,12 @@ def init_repo(path):
     return state
 
 
-_SH_MAIN = """import os, shutil, subprocess, sys
-sys.exit(subprocess.call([shutil.which("bash"), os.path.splitext(sys.argv[0])[0] + ".sh", *sys.argv[1:]]))
-"""
-
-
 def write_exec(path, content):
-    """放一个假命令，里面跑给的脚本（Python 或 sh）；返回它的路径。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    name = os.path.basename(path)
-    is_sh = "python" not in content.split("\n", 1)[0]
-    if is_sh:
-        with open(path + ".sh", "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
-        content = _SH_MAIN
-    with open(path + ".py", "w", encoding="utf-8", newline="\n") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(content)
-    if is_sh:
-        plat.write_launcher(path + ".exe", name + ".py", scripts=os.path.dirname(os.path.abspath(path)))
-        return path + ".exe"
-    # 和 npm 装的命令一样是 .cmd 包装
-    with open(path + ".cmd", "w", encoding="utf-8") as f:
-        f.write(f'@"{sys.executable}" -X utf8 "%~dp0{name}.py" %*\n')
-    return path + ".cmd"
-
-
-def script(name):
-    """跑某个入口的命令，和装好以后的 <name>.exe 是同一个脚本。"""
-    file, *extra = plat.LAUNCHERS.get(name) or plat.LAUNCHERS["bin/" + name]
-    return plat.py(file, *extra)
-
-
-def set_birth(path, ts):
-    """改文件的新建时间；os.utime 在 Windows 上只改访问和修改时间。"""
-    t = int((ts + 11644473600) * 10 ** 7)
-    h = plat._k32.CreateFileW(path, 0x0100, 7, None, 3, 0x80, None)
-    ft = (ctypes.c_uint32 * 2)(t & 0xFFFFFFFF, t >> 32)
-    plat._k32.SetFileTime(ctypes.c_void_p(h), ft, None, None)
-    plat._k32.CloseHandle(h)
-
-
-def kill_tree_like_host(proc):
-    """像宿主那样按父子关系整棵强行结束。"""
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-    proc.wait(timeout=30)
-
-
-def sleep_cmd(seconds):
-    return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
 
 
 def make_fake_agy(bin_dir, record_file):
@@ -197,8 +152,6 @@ def make_fake_codex(bin_dir, record_file):
 import json, os, sys
 
 args = sys.argv[1:]
-if args[-1:] == ["-"]:
-    args[-1] = sys.stdin.read()
 if len(args) >= 2 and args[0] == "debug" and args[1] == "models":
     if os.environ.get("FAKE_CODEX_MODELS_FAIL"):
         sys.exit(1)
@@ -223,20 +176,40 @@ print("tokens used\\n123")
 
 
 def spawn_sleeper(seconds=900):
-    """起一个 sleep 进程，用于模拟在跑/排队/等重活任务。用例结束时会杀掉；
+    """起一个独立进程组的 sleep 进程，用于模拟在跑/排队/等重活任务。用例结束时会杀掉；
     留得久一点，免得机器忙、用例跑得慢时它先自己退出。"""
-    return subprocess.Popen(sleep_cmd(seconds))
+    return subprocess.Popen(["sleep", str(seconds)], start_new_session=True)
 
 
 def kill_proc(proc):
-    if proc is not None and proc.poll() is None:
-        plat.kill_group(proc.pid)
+    if proc is None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+        if pgid == proc.pid:
+            os.killpg(pgid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    try:
         proc.wait(timeout=5)
+    except Exception:
+        pass
 
 
 def kill_pid(pid):
-    if str(pid).isdigit() and plat.alive(pid):
-        plat.kill_group(pid)
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def write_rec(agy_home, code, fields):

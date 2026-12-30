@@ -1,6 +1,6 @@
 """/agy 插话（tell）：给某个 agy 留话，它做完手上这一项、或者下次跑重活前会看到。
 提供不打印的 send_message 函数供 agyctl 复用。
-用法：tell.exe <编号> <内容…>；内容也可以从标准输入给。
+用法：tell.sh <编号> <内容…>；内容也可以从标准输入给。
 哪个会话都能用：内容追加到它的插话文件（<状态目录>/<批次>.inbox.md），标明时间和来自哪个会话，不覆盖别人的插话。
 回答提问、续接和验收仍由派它的会话做。"""
 import os
@@ -10,7 +10,6 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import i18n  # noqa: E402
-import plat  # noqa: E402
 import session  # noqa: E402
 
 
@@ -18,14 +17,15 @@ def put_away(inbox, path):
     """看过的插话接到 <批次>.inbox.md.seen 后面，审核从那里看；path 是看过的那一份，收完就删。"""
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
-    plat.append(inbox + ".seen", text)
-    plat.remove(path)
+    with open(inbox + ".seen", "a", encoding="utf-8") as f:
+        f.write(text)
+    os.remove(path)
 
 
 def notes(state, batch, code, runs):
     """<批次>.inbox.md 里的插话分成 (看过的, 没看过的)，每段是原文。跑重活前送到的已经挪去 .seen；
     干活的自己看过、忘了改名的还在这里，按步骤记录里它最后一次看的时间分。"""
-    inbox = plat.join(state, batch + ".inbox.md")
+    inbox = os.path.join(state, batch + ".inbox.md")
     try:
         with open(inbox, encoding="utf-8", errors="replace") as f:
             parts = [x for x in re.split(r"(?m)^(?=## \d\d-\d\d \d\d:\d\d from )", f.read()) if x.strip()]
@@ -33,8 +33,8 @@ def notes(state, batch, code, runs):
     except OSError:
         return [], []
     import selfcheck  # 只有真有插话时才用得着
-    looked = max([s.get("t") or 0 for s in selfcheck.load_steps(plat.join(runs, code + ".steps")) if not s.get("x")
-                  and re.search(rf"read-inbox|[/\\]{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
+    looked = max([s.get("t") or 0 for s in selfcheck.load_steps(os.path.join(runs, code + ".steps")) if not s.get("x")
+                  and re.search(rf"read-inbox|/{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
     at = time.strftime("%m-%d %H:%M", time.localtime(looked)) if looked else ""
     old = [x for x in parts if put <= looked or x[3:14] < at]  # 和看的那次同一分钟的，算没看过
     return old, [x for x in parts if x not in old]
@@ -59,7 +59,7 @@ def send_message(code, text, who=None, source=None, home=None, lang="en"):
         err = (
             i18n.t("cli.err.usage", cur_lang, usage="agyctl tell <id> <message>")
             if cur_lang == "zh"
-            else "Usage: tell.exe <id> <message> (e.g. a12; run agyctl list)"
+            else "Usage: tell.sh <id> <message> (e.g. a12; run agyctl list)"
         )
         return {
             "ok": False,
@@ -84,7 +84,7 @@ def send_message(code, text, who=None, source=None, home=None, lang="en"):
             "error": err,
         }
     base = home or session.HOME
-    r = session.load(plat.join(base, "runs", code + ".rec"))
+    r = session.load(os.path.join(base, "runs", code + ".rec"))
     if not r:
         err = (
             i18n.t("cli.tell.not_found", cur_lang, code=code)
@@ -141,10 +141,11 @@ def send_message(code, text, who=None, source=None, home=None, lang="en"):
         src = session.source_label(me)
     else:
         src = "terminal"
-    inbox = plat.join(state, batch + ".inbox.md")
+    inbox = os.path.join(state, batch + ".inbox.md")
     if os.path.exists(inbox + ".read"):
         put_away(inbox, inbox + ".read")  # 干活的看完这一段又会改名成 .read，把上一份盖掉
-    plat.append(inbox, f"\n## {time.strftime('%m-%d %H:%M')} from {src}\n\n{text}\n")
+    with open(inbox, "a", encoding="utf-8") as f:
+        f.write(f"\n## {time.strftime('%m-%d %H:%M')} from {src}\n\n{text}\n")
     queued = bool(r.get("pid") and "run" not in r)
     msg = i18n.t("cli.tell.sent_queued" if queued else "cli.tell.sent", cur_lang, code=code)
     same_group = r.get("group") == me.get("group")
@@ -179,5 +180,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

@@ -1,5 +1,4 @@
 """另存：说明、汇报、审核意见和清单在 AGY_HOME/keep 留一份，工作目录被删也找得回。"""
-import msvcrt
 import os
 import subprocess
 import sys
@@ -45,6 +44,7 @@ class KeepTest(unittest.TestCase):
         keep.save(self.state, self.repo)
         want = {"b1.md": "说明", "b1.inbox.md.read": "插话", "b1.inbox.md.seen": "更早的", "from.txt": os.path.realpath(self.state) + "\n"}
         self.assertEqual(self._kept(self.state, self.repo), want)
+        self.assertEqual(os.stat(keep.dir_of(self.state, self.repo)).st_mode & 0o077, 0, "只有自己能看")
         # 原件没了不跟着删；改过的盖上去；比另存的旧的不盖
         os.remove(os.path.join(self.state, "b1.inbox.md.read"))
         at = os.stat(os.path.join(self.state, "b1.md")).st_mtime
@@ -71,13 +71,12 @@ class KeepTest(unittest.TestCase):
 
     def test_one_bad_file_does_not_stop_the_rest(self):
         self._put(self.state, a__md="甲", b__md="乙", c__md="丙")
-        with open(os.path.join(self.state, "b.md"), "rb") as f:
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 100)  # 被别的程序锁着，读不了
-            r = subprocess.run(helpers.plat.py(KEEP_PY, self.state, self.repo), capture_output=True, text=True, timeout=120)
+        os.chmod(os.path.join(self.state, "b.md"), 0)
+        r = subprocess.run([sys.executable, "-I", KEEP_PY, self.state, self.repo], capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stderr, len(r.stdout.splitlines())), (0, "", 1), r.stdout)
         self.assertIn("没能另存", r.stdout)
         self.assertEqual(sorted(self._kept(self.state, self.repo)), ["a.md", "c.md", "from.txt"])
-        r = subprocess.run(helpers.plat.py(KEEP_PY, self.state + "-没了", self.repo), capture_output=True, text=True, timeout=120)
+        r = subprocess.run([sys.executable, "-I", KEEP_PY, self.state + "-没了", self.repo], capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), "目录已经没了，没有可存的")
 
 

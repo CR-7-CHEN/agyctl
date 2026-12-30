@@ -9,7 +9,6 @@ import time
 
 import i18n
 import metrics
-import plat
 
 RANGES = ("today", "yesterday", "week")
 TIME_KINDS = ("think", "run", "files", "wait")
@@ -147,7 +146,7 @@ def _save_cache(path, runs):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"v": CACHE_VERSION, "tz": list(time.tzname), "runs": runs}, f, ensure_ascii=False, separators=(",", ":"))
-        plat.replace(tmp, path)
+        os.replace(tmp, path)
     except OSError:
         pass
 
@@ -216,7 +215,7 @@ def compute(runs, now=None, runs_dir=""):
     before = {"today": (y0, now - (d0 - y0)), "yesterday": (day_start(now, -2), y0)}
     prev = {"today": 0, "yesterday": 0}
     oldest = now
-    cache_path = plat.join(os.path.dirname(os.path.abspath(runs_dir)), "stats.cache") if runs_dir else ""
+    cache_path = os.path.join(os.path.dirname(os.path.abspath(runs_dir)), "stats.cache") if runs_dir else ""
     old, kept, fresh = (_load_cache(cache_path) if cache_path else {}), {}, 0
 
     for r in runs or []:
@@ -231,7 +230,7 @@ def compute(runs, now=None, runs_dir=""):
         oldest = min(oldest, asked)
         facts = {}
         if kind == "agy" and runs_dir:
-            steps_path, use_path = plat.join(runs_dir, code + ".steps"), plat.join(runs_dir, code + ".use")
+            steps_path, use_path = os.path.join(runs_dir, code + ".steps"), os.path.join(runs_dir, code + ".use")
             sig = _sig(steps_path) + _sig(use_path)
             hit = old.get(code)
             if not hit or hit.get("sig") != sig:

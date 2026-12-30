@@ -14,9 +14,6 @@ import re
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plat  # noqa: E402
-
 HOME = os.environ.get("AGY_HOME") or os.path.expanduser("~/.local/state/agy")
 SESS = os.path.join(HOME, "sessions")
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -40,14 +37,17 @@ def load(path):
                     d[k] = v
     except OSError:
         pass
-    # 没收尾就没了的运行，进程号可能已经是别的程序：当它不在，免得显示成还在跑、停的时候停错
-    for pid, birth in (("pid", "born"), ("agy_pid", "agy_born")):
-        if birth in d and ("end" not in d or d.get("review_state") == "running") and not plat.same_proc(d.get(pid), d[birth]):
-            d[pid] = "0"
     return d
 
 
-alive = plat.alive
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def origin(sid):
@@ -94,7 +94,7 @@ def remember(me):
         tmp = f"{path}.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(want)
-        plat.replace(tmp, path)
+        os.replace(tmp, path)
     except OSError:
         pass
 
@@ -216,7 +216,6 @@ def caller_label(env=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     if len(sys.argv) > 1 and sys.argv[1] == "--label":
         print(caller_label())
     else:

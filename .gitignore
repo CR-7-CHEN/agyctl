@@ -2,6 +2,3 @@ __pycache__/
 *.pyc
 .agy/
 .DS_Store
-/scripts/*.exe
-/scripts/bin/*.exe
-*.old

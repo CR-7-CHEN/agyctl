@@ -209,7 +209,7 @@ print(json.dumps({{
                 "AGY_REVIEWER": "claude", "AGY_REVIEWER_MODEL": "claude-test-m", "AGY_REVIEWER_EFFORT": "xhigh", **(extra or {}),
             })
             return subprocess.run(
-                [*helpers.script("review"), "cl", "--base", self.base],
+                ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "cl", "--base", self.base],
                 cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
             )
 

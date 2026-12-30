@@ -6,7 +6,7 @@
   rework.py next <状态目录> <先返工几轮> <上限> <批次> <审核文件>
       审核没过，下一轮怎么改。第一行是 fix（照审核意见改）、replan（重新出方案换个做法）或 stop（收口）；
       stop 时没修好的记进 leftover.md，后面几行写老板怎么收口
-  rework.py plan-brief <状态目录> <批次> <审核文件>   写换方案的需求，打印它的名字（给 plan.exe）
+  rework.py plan-brief <状态目录> <批次> <审核文件>   写换方案的需求，打印它的名字（给 plan.sh）
   rework.py brief <状态目录> <批次> <返工批> <fix|replan> <审核文件> [方案]   写返工说明，没出成方案就不传
   rework.py passed <状态目录> <批次>   这一批过了：从 leftover.md 划掉它和它补好的，还有别的遗留就打印一行提醒
   rework.py settle <状态目录> <批次> <下一批，没有就传空串> <审核文件>
@@ -19,14 +19,13 @@
   rework.py from <状态目录> <批次>   这一批接着哪次运行往下做，打印它的编号；是另一件事就不打印
   rework.py check <状态目录> <上限> <批次…>   派活前检查，有输出就代表到上限了
   rework.py more <状态目录> <上限> <批次…>    用户专门要求接着改同一批（--more-fix）：重新数，照常派
-  rework.py stop <状态目录> <上限> <批次>     旧版 agy-run.exe 的自动返工前检查：已在跑的链条用到跑完为止"""
+  rework.py stop <状态目录> <上限> <批次>     旧版 agy-run.sh 的自动返工前检查：已在跑的链条用到跑完为止"""
 import os
 import re
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plat  # noqa: E402
 
 _TAIL_RE = re.compile(r"-(fix|cont|again|retry|redo|resume)\d*(-\d{6})?$")
 _MUST_RE = re.compile(r"^(?:\*\*)?必须改(?:\*\*)?[：:]?\s*$")
@@ -62,13 +61,13 @@ def _write(path, text):
     tmp = f"{path}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    plat.replace(tmp, path)
+    os.replace(tmp, path)
 
 
 def _peel(state, batch):
     """去掉批次名末尾的一层返工或续做后缀，返回 (剩下的名字, 后缀种类)；剩下的名字没有批次说明就不算后缀。"""
     m = _TAIL_RE.search(batch)
-    if m and os.path.exists(plat.join(state, batch[:m.start()] + ".md")):
+    if m and os.path.exists(os.path.join(state, batch[:m.start()] + ".md")):
         return batch[:m.start()], m.group(1)
     return batch, ""
 
@@ -92,7 +91,7 @@ def round_of(state, batch):
 
 def _rows(state):
     """账本每行的 (类型, 名字, 退出码)。"""
-    for line in _read(plat.join(state, "ledger.tsv")).splitlines():
+    for line in _read(os.path.join(state, "ledger.tsv")).splitlines():
         yield tuple((line.split("\t")[1:4] + ["", "", ""])[:3])
 
 
@@ -103,7 +102,8 @@ def _note(state, batch, mark, text):
 def log(state, *cols):
     """往账本里记一行，前面自动加时间。"""
     row = (time.strftime("%m-%d %H:%M"), *cols)
-    plat.append(plat.join(state, "ledger.tsv"), "\t".join(row) + "\n")
+    with open(os.path.join(state, "ledger.tsv"), "a", encoding="utf-8") as f:
+        f.write("\t".join(row) + "\n")
 
 
 def history(state, batch):
@@ -165,7 +165,7 @@ def minor(state, batch, review):
     if TIDY_RE.search(batch_of(state, batch)):
         seen, unseen = [], suggestions(review)
     for name, found in (("minor.md", seen), ("next.md", unseen)):
-        path = plat.join(state, name)
+        path = os.path.join(state, name)
         text = _read(path) or _MINOR_HEAD
         new = [x for x in found if x not in text]
         if not new:
@@ -186,8 +186,8 @@ def cuts(state, batch, fresh=True):
         return []
     for name in os.listdir(state):
         m = re.fullmatch(rf"({re.escape(batch)}-cut(\d+))\.md", name)
-        if m and os.path.getsize(plat.join(state, name)) and not (
-                fresh and os.path.exists(plat.join(state, m.group(1) + ".json"))):
+        if m and os.path.getsize(os.path.join(state, name)) and not (
+                fresh and os.path.exists(os.path.join(state, m.group(1) + ".json"))):
             found.append((int(m.group(2)), m.group(1)))
     return [name for _, name in sorted(found)]
 
@@ -205,7 +205,7 @@ def source(state, batch):
     root = work(batch)
     if root == batch:
         return ""
-    for line in reversed(_read(plat.join(state, "ledger.tsv")).splitlines()):
+    for line in reversed(_read(os.path.join(state, "ledger.tsv")).splitlines()):
         cols = line.split("\t")
         if len(cols) > 5 and cols[1] == "agy" and cols[2].startswith(root) and work(cols[2]) == root:
             return cols[5].split(" ")[0]
@@ -213,7 +213,7 @@ def source(state, batch):
 
 
 def _left_path(state):
-    return plat.join(state, "leftover.md")
+    return os.path.join(state, "leftover.md")
 
 
 def left_names(state, text=None):
@@ -237,7 +237,7 @@ def _left_settle(state, text, batch):
 
     carried = []
     text = re.sub(r"(?ms)^## ([^（\n]+)（.*?(?=^## |\Z)", one, text)
-    review = plat.join(state, batch + ".review.md")  # 带来的写在首批说明里，首审查过一遍
+    review = os.path.join(state, batch + ".review.md")  # 带来的写在首批说明里，首审查过一遍
     still = [x.strip() for x in _read(review).splitlines() if STILL in x]
     if carried and still:
         text = _left_put(text, carried[0], f"带进 {batch} 补过一次还没好", still, review)
@@ -271,7 +271,7 @@ def _into(state, batch, nxt):
 
 def _carry(state, batch, nxt, review, must):
     """没改好的写进下一批说明的开头先补。每处只带一次。"""
-    path = plat.join(state, nxt + ".md")
+    path = os.path.join(state, nxt + ".md")
     text, head = _read(path), f"## 先补上一批没改好的（{batch}），单独提交"
     if head not in text:
         title, _, rest = text.lstrip("\n").partition("\n")
@@ -294,7 +294,7 @@ def _rest(state, batch, review, must):
     """单独排一批，只清理这一批没改好的，返回它的名字。"""
     name = f"{batch}-rest"
     n = sum(1 for x in must if not x[0].isspace())
-    _write(plat.join(state, name + ".md"), "\n".join([
+    _write(os.path.join(state, name + ".md"), "\n".join([
         f"# 清理 {batch} 没改好的 {n} 处",
         "",
         "## 本批任务：只修下面几处，每处单独提交",
@@ -302,7 +302,7 @@ def _rest(state, batch, review, must):
         "返工过还没好，说明原来的改法不对。先重新查清原因，换一种改法；先写出能重现问题的测试，再改到通过。",
         "原来能用的功能被改坏了，一时修不好就先退回改之前能用的样子。只改这几处，确实做不到的写清卡在哪、试过什么。",
         "",
-        f"- 原批次说明：{plat.join(state, batch + '.md')}",
+        f"- 原批次说明：{os.path.join(state, batch + '.md')}",
         f"- 审核结论：{review}",
         "",
         "### 必须改",
@@ -324,12 +324,12 @@ def settle(state, batch, nxt, review):
         if severe(must) or (last.group(1) == "rest" and len(left_names(state)) >= LEFT_MAX):
             return "stop"
         return f"leave\n{batch} 清理过还有 {n} 处没好，不影响使用，记在 {_left_path(state)}，接着往下跑"
-    if nxt and n <= CARRY_MAX and not severe(must) and _read(plat.join(state, nxt + ".md")).strip():
+    if nxt and n <= CARRY_MAX and not severe(must) and _read(os.path.join(state, nxt + ".md")).strip():
         _carry(state, batch, nxt, review, must)
         _into(state, batch, nxt)
         return f"carry\n{batch} 返工后还有 {n} 处没过，已写进 {nxt} 的开头先补"
     name = f"{batch}-rest"
-    if os.path.exists(plat.join(state, name + ".json")):
+    if os.path.exists(os.path.join(state, name + ".json")):
         return "stop"  # 已经清理过
     _rest(state, batch, review, must)
     _into(state, batch, name)
@@ -339,7 +339,7 @@ def settle(state, batch, nxt, review):
 def _close_text(state, batch, used, total):
     """返工到头了，老板怎么收口。"""
     n = 1
-    while os.path.exists(plat.join(state, f"{batch}-fix{n}.md")):
+    while os.path.exists(os.path.join(state, f"{batch}-fix{n}.md")):
         n += 1
     again = (f"审核写的原因里还有没试过的可靠改法，就写 {batch}-fix{n}.md 再派一次；没有就别再返工这一批。"
              if used < total else "别再返工这一批。")
@@ -370,7 +370,7 @@ def _past(state, batch):
     names = dict.fromkeys(n for kind, n, _ in _rows(state) if kind == "agy" and batch_of(state, n) == batch)
     out = []
     for name in names:
-        files = [f"{label} {p}" for label, p in ((label, plat.join(state, name + ext)) for label, ext in (
+        files = [f"{label} {p}" for label, p in ((label, os.path.join(state, name + ext)) for label, ext in (
             ("说明", ".md"), ("汇报", ".out.md"), ("审核", ".review.md"), ("改动", ".review.diff"))) if os.path.exists(p)]
         out.append(f"- {name}：" + "，".join(files))
     return out
@@ -380,10 +380,10 @@ def plan_brief(state, batch, review):
     batch = batch_of(state, batch)
     used, _ = history(state, batch)
     name, n = f"{batch}-replan", 1
-    while os.path.exists(plat.join(state, name + ".md")):
+    while os.path.exists(os.path.join(state, name + ".md")):
         n += 1
         name = f"{batch}-replan{n}"
-    _write(plat.join(state, name + ".md"), "\n".join([
+    _write(os.path.join(state, name + ".md"), "\n".join([
         f"# 重新查原因、换个做法：{batch}",
         "",
         f"这一批照审核意见返工了 {used} 轮，独立审核还是没过，说明原来的改法不对。不要在它上面继续补：重新查清原因，给一种不同的做法。",
@@ -442,13 +442,13 @@ def brief(state, batch, new_batch, how, review, plan=""):
             "- 从根上改，同一个原因影响到的地方一起改；无关的不要动。",
             *finish,
             "",
-            f"- 原批次说明：{plat.join(state, batch + '.md')}",
+            f"- 原批次说明：{os.path.join(state, batch + '.md')}",
             f"- 审核结论：{review}",
             f"- 精简 diff：{re.sub(r'[.]md$', '.diff', review)}",
             "",
             "### 必须改",
         ]
-    _write(plat.join(state, new_batch + ".md"), "\n".join(
+    _write(os.path.join(state, new_batch + ".md"), "\n".join(
         body + must + ["", "按原固定格式汇报；上面每条都写清真正的原因、改了什么、验证结果。"]) + "\n")
     return ""
 
@@ -469,7 +469,7 @@ def passed(state, batch):
     notes = []
     if names:
         notes.append(f"还有 {len(names)} 批没修好（{'、'.join(names)}），见 {path}：计划里的批都做完后合成一批，重新出方案做一次")
-    small = plat.join(state, "minor.md")
+    small = os.path.join(state, "minor.md")
     n = len(re.findall(r"(?m)^[-*•] ", _read(small)))
     if n:
         how = ("把它改名成 <名>-final-tidy.md 派一批统一改" if n <= TIDY_MAX else
@@ -536,5 +536,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

@@ -3,25 +3,23 @@
 
 不连模型、不跑任务，也不碰 ~/.local/state/agy；退出后临时目录自动删掉。
 
-用法：python docs/demo.py [en|zh] [agyctl 的参数…]
-  python docs/demo.py en          打开任务页
-  python docs/demo.py en stats    打开统计页
-  python docs/demo.py zh set      打开设置页
-  python docs/demo.py en list     只打印
+用法：python3 -I docs/demo.py [en|zh] [agyctl 的参数…]
+  python3 -I docs/demo.py en          打开任务页
+  python3 -I docs/demo.py en stats    打开统计页
+  python3 -I docs/demo.py zh set      打开设置页
+  python3 -I docs/demo.py en list     只打印
 """
 import json
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO, "scripts"))
-import plat  # noqa: E402
-
 WORKER, REVIEWER = "gemini-helium-xhigh", "gemini-4-carbon-high"
 
 # 会话编号、宿主、名称、版本、模型、强度
@@ -249,15 +247,12 @@ PROCS = [
     (2, "node", "vitest/worker.js --pool forks --id 2"),
     (0, "node", ".bin/vite preview --port 5173"),
 ]
-# 演示进程：真的 node，占一点内存、监听端口，再按环境变量里写的启动自己的子进程
-FAKE_NODE = """const { spawn } = require("child_process");
-const args = process.argv.slice(2).join(" "), name = process.argv[1].replace(/\\\\/g, "/");
-for (const [file, kids, ...rest] of JSON.parse(process.env.DEMO_KIDS || "[]"))
-  spawn(process.execPath, [file, ...rest], { stdio: "ignore", env: { ...process.env, DEMO_KIDS: JSON.stringify(kids) } });
-const port = (args.match(/--port (\\d+)/) || [])[1];
-if (port) require("net").createServer().listen(+port, "127.0.0.1").on("error", () => {});
-const mem = Buffer.alloc((/worker/.test(name) ? 48 + 5 * args.slice(-1) : /vitest/.test(name) ? 42 : 24) << 20, "a");
-setInterval(() => mem.fill("a"), /worker/.test(name) ? 200 : 500);
+# 演示进程用 perl 假扮：占一点内存、监听端口，改掉 argv[0] 让 ps 里看起来像 node
+FAKE_NODE = """use IO::Socket::INET; my ($port) = "@ARGV" =~ /--port (\\d+)/;
+my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 1, ReuseAddr => 1) if $port;
+my $mb = "$0 @ARGV" =~ /worker.*(\\d)$/ ? 48 + 5 * $1 : $0 =~ /vitest/ ? 42 : $0 =~ /vite/ ? 37 : 24;
+my $mem = "a" x ($mb << 20);
+while (1) { $mem =~ tr/a/a/; select(undef, undef, undef, $mb > 50 ? 0.2 : 0.5); }
 """
 
 REVIEW = """结论：返工
@@ -376,29 +371,33 @@ def dump_rec(rec):
 
 
 def fake_procs(home):
-    """起一组演示进程，返回最上层的那个。没有 node 就不起，进程页会写没有在跑的程序。"""
-    node, root = shutil.which("node"), os.path.join(home, "work", "storefront")
+    """起一组演示进程，返回 (最上层进程, 全部进程)。没有 perl 就不起，进程页会写没有在跑的程序。"""
+    perl, root = shutil.which("perl"), os.path.join(home, "work", "storefront")
     os.makedirs(root, exist_ok=True)
-    if not node:
+    if not perl:
         return None
+    script = ["use POSIX;", "setpgrp(0, 0);"]
     for name in {a.split()[0] for _, _, a in PROCS}:
-        write(os.path.join(root, "node_modules", *name.split("/")), FAKE_NODE)
+        write(os.path.join(root, "node_modules", name), FAKE_NODE)
 
-    def kids(i, depth):
-        """第 i 行往下、层级是 depth 的那几个：[脚本, 它的子进程, 参数…]。"""
-        out = []
-        for j in range(i, len(PROCS)):
-            if PROCS[j][0] < depth:
+    def spawn(i):
+        depth, prog, args = PROCS[i]
+        argv = [prog, os.path.join(root, "node_modules", args.split()[0]), *args.split()[1:]]
+        kids = []
+        for j in range(i + 1, len(PROCS)):
+            if PROCS[j][0] <= depth:
                 break
-            if PROCS[j][0] == depth:
-                name, *rest = PROCS[j][2].split()
-                out.append([os.path.join(root, "node_modules", *name.split("/")), kids(j + 1, depth + 1), *rest])
-        return out
+            if PROCS[j][0] == depth + 1:
+                kids.append(j)
+        body = "".join(spawn(j) for j in kids)
+        # 先放出子进程，再把自己换成假的 node；父子关系就和真的一样
+        return "if (!fork()) { " + body + "exec { '" + perl + "' } " + ", ".join("'" + a + "'" for a in argv) + "; }\n"
 
-    top = os.path.join(home, "agy.js")
-    write(top, FAKE_NODE)
-    return plat.spawn_group([node, top], cwd=root, env={**os.environ, "DEMO_KIDS": json.dumps(kids(0, 0))},
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for i, (depth, _, _) in enumerate(PROCS):
+        if depth == 0:
+            script.append(spawn(i))
+    script.append("sleep 86400;")
+    return subprocess.Popen([perl, "-e", "\n".join(script)], cwd=root)
 
 
 def build(home, lang, pids, agy_pid=0):
@@ -466,19 +465,25 @@ def build(home, lang, pids, agy_pid=0):
 def main():
     args = sys.argv[1:]
     lang = args.pop(0) if args and args[0] in ("en", "zh") else "en"
+    real_home = os.path.expanduser("~")
     home = os.path.realpath(tempfile.mkdtemp(prefix="agyctl-demo-"))
-    sleepers = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(86400)"]) for _ in range(3)]
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(1))  # 直接关掉终端窗口时也要清理
+    sleepers = [subprocess.Popen(["sleep", "86400"]) for _ in range(3)]
     agy = fake_procs(home)
     try:
         build(home, lang, [p.pid for p in sleepers], agy.pid if agy else 0)
+        bars = os.path.join("Library", "Fonts", "agyctl-bars.ttf")
+        if os.path.isfile(os.path.join(real_home, bars)):  # 装过柱图字体才用它画走势
+            os.makedirs(os.path.dirname(os.path.join(home, bars)))
+            shutil.copy(os.path.join(real_home, bars), os.path.join(home, bars))
         env = {k: v for k, v in os.environ.items() if not k.startswith("AGY_")}
         machine = os.path.join(home, "machine.json")  # 固定机器信号，截图不受本机忙闲影响
         write(machine, json.dumps({"level": 1, "r": 0.68, "cpu_idle": 0.57, "ncpu": 10, "mem_gb": 32}))
-        env.update(USERPROFILE=home, AGY_HOME=os.path.join(home, ".local", "state", "agy"), AGY_GATE_FAKE=machine)
-        return subprocess.run([sys.executable, "-X", "utf8", os.path.join(REPO, "scripts", "agyctl"), *args], env=env, cwd=home).returncode
+        env.update(HOME=home, AGY_HOME=os.path.join(home, ".local", "state", "agy"), AGY_GATE_FAKE=machine)
+        return subprocess.run([sys.executable, os.path.join(REPO, "scripts", "agyctl"), *args], env=env, cwd=home).returncode
     finally:
         if agy:
-            plat.kill_group(agy.pid)
+            os.killpg(agy.pid, signal.SIGKILL)
             agy.wait()
         for p in sleepers:
             p.kill()
@@ -486,5 +491,4 @@ def main():
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

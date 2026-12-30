@@ -1,19 +1,27 @@
-"""stream.py 与 agy-run.exe 汇报提取测试：最后一条消息 >= 80 字只写最后一条，否则写全部。"""
+"""stream.py 与 agy-run.sh 汇报提取测试：最后一条消息 >= 80 字只写最后一条，否则写全部。"""
 import json
 import os
 import subprocess
 import sys
 import unittest
-from unittest import mock
 
 from tests import helpers
 
 SCRIPTS = helpers.SCRIPTS_DIR
 STREAM_PY = os.path.join(SCRIPTS, "stream.py")
+AGY_RUN_SH = os.path.join(SCRIPTS, "agy-run.sh")
 
 sys.path.insert(0, SCRIPTS)
-import agy_run  # noqa: E402
 import cmdparse  # noqa: E402
+
+
+def _extract_out_md_snippet():
+    with open(AGY_RUN_SH, encoding="utf-8") as f:
+        text = f.read()
+    marker = "summary=$(python3 -I - \"$STATE/$run_batch.json\" \"$STATE/$run_batch.out.md\" \"$run_prev\" <<'PY'\n"
+    idx = text.index(marker) + len(marker)
+    end = text.index("\nPY\n", idx)
+    return text[idx:end]
 
 
 class StreamAndReportTest(unittest.TestCase):
@@ -31,7 +39,7 @@ class StreamAndReportTest(unittest.TestCase):
     def _run_stream(self, events):
         payload = "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n"
         r = subprocess.run(
-            [*helpers.plat.py(STREAM_PY), self.out_json, self.runs, "a1"],
+            ["python3", "-I", STREAM_PY, self.out_json, self.runs, "a1"],
             input=payload, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -39,11 +47,12 @@ class StreamAndReportTest(unittest.TestCase):
             return json.load(f)
 
     def _run_extract(self):
-        """走派活脚本记账那一步，看写进汇报的是哪一段。"""
-        with mock.patch.object(agy_run.lib, "RUNS", self.runs), helpers.contextlib.redirect_stdout(helpers.io.StringIO()):
-            run = agy_run.Run({"batches": ["batch"], "code": "a1", "state": self.home, "rules": "", "resume": "", "saved": "", "worker": True,
-                               "model": "m", "effort": "high", "tier": "", "root": self.home})
-            run.settle_run(0, "", self.out_json, self.out_json)
+        code = _extract_out_md_snippet()
+        r = subprocess.run(
+            ["python3", "-I", "-", self.out_json, self.out_md, self.prev_json],
+            input=code, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
         with open(self.out_md, encoding="utf-8") as f:
             return f.read()
 

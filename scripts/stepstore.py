@@ -10,8 +10,6 @@ import re
 import subprocess
 import time
 
-import plat
-
 STEP_OUT = 48 * 1024       # 单步输出最多留这么多：开头四分之一，结尾四分之三
 STEP_DIFF = 48 * 1024
 RUN_CAP = 6 * 1024 * 1024  # 一批总共最多写这么多，超过后只记命令，不再记输出和差异
@@ -136,7 +134,9 @@ class Store:
 
     def _put(self, row):
         line = json.dumps(row, ensure_ascii=False) + "\n"
-        plat.append(self.path, line)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line)
         self.size += len(line)
 
     def _abs(self, path):
@@ -210,7 +210,8 @@ class Store:
         try:
             tok = int(usage.get("total_tokens") or 0)
             if tok > 0:
-                plat.append(self.use, json.dumps({"t": int(time.time()), "k": tok}) + "\n")
+                with open(self.use, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": int(time.time()), "k": tok}) + "\n")
         except Exception:
             pass
 

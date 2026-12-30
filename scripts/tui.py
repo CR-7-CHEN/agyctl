@@ -1,15 +1,19 @@
-"""agyctl 全屏 TUI：清爽排版、中英文切换、整屏导航与后台刷新。
+"""agyctl 全屏 TUI（标准库 curses）：清爽排版、中英文切换、整屏导航与后台刷新。
 
-状态流：state + event -> (new_state, actions)，纯函数不依赖终端，便于直接单元测试。
-绘制流：render(state, screen)，支持真终端（ConsoleScreen）和带样式网格 StyledGrid（别名 TextGrid）。
+状态流：state + event -> (new_state, actions)，纯函数不依赖 curses，便于直接单元测试。
+绘制流：render(state, screen)，支持 curses 屏幕和带样式网格 StyledGrid（别名 TextGrid）。
 动作执行一律复用 status.py、tell.py、stop.py、watch.py、settings.py 与 i18n.py。
 """
+import curses
 import os
 import queue
 import re
+import select
 import sys
+import termios
 import threading
 import time
+import tty
 import unicodedata
 
 import about
@@ -18,6 +22,7 @@ import boss_info
 import gate
 import i18n
 import metrics
+import palette
 import procs
 import session
 import settings
@@ -26,7 +31,6 @@ import status
 import stepstore
 import stop
 import tell
-import term
 import tui_about
 import tui_stats
 import tui_step
@@ -823,33 +827,163 @@ def _is_light_terminal(env=None):
     return False
 
 
-class ConsoleScreen(StyledGrid):
-    """真终端上的画面：先画在格子里，refresh 时只重写变了的行。"""
+class CursesScreen:
+    """curses 屏幕适配：固定语义色（蓝/绿/黄/红/灰/青/紫/线），零色块，兼容浅色/深色/8 色/NO_COLOR/dumb。"""
 
-    def __init__(self, terminal, env=None):
-        self.terminal = terminal
-        self.codes = term.style_codes(light=_is_light_terminal(env), color=_use_color(env))
-        self.shown = {}
-        self.resize()
+    def __init__(self, stdscr, env=None):
+        self.stdscr = stdscr
+        self.has_color = False
+        self.attrs = {}
+        self.changed_colors = []
+        self._init_attrs(env)
 
-    def resize(self):
-        """按窗口现在的大小重来，下次整屏重画。"""
-        super().__init__(*self.terminal.size())
-        self.shown = {}
+    def _init_attrs(self, env=None):
+        want_color = _use_color(env)
+        light = _is_light_terminal(env)
+        if want_color:
+            try:
+                if curses.has_colors():
+                    curses.start_color()
+                    curses.use_default_colors()
+                    if getattr(curses, "COLORS", 8) >= 256:
+                        tbl = palette.colors_256("light" if light else "dark")
+                        p_map = [
+                            (1, "accent"),
+                            (2, "done"),
+                            (3, "warn"),
+                            (4, "failed"),
+                            (5, "dim"),
+                            (6, "cyan"),
+                            (7, "violet"),
+                            (8, "line"),
+                            (9, "normal"),
+                            (10, "white"),
+                            (11, "bar_conc"),
+                            (12, "bar_req"),
+                        ]
+                        for pid, key in p_map:
+                            c = tbl[key]
+                            curses.init_pair(pid, -1 if c is None else c, -1)
+                        try:
+                            can_change = bool(curses.can_change_color())
+                        except curses.error:
+                            can_change = False
+                        if can_change:
+                            theme_name = "light" if light else "dark"
+                            for cidx, cr, cg, cb in palette.custom_colors_for_theme(theme_name):
+                                try:
+                                    curses.init_color(cidx, cr, cg, cb)
+                                    self.changed_colors.append(cidx)
+                                except curses.error:
+                                    pass
+                        normal_attr = curses.color_pair(9) if tbl["normal"] is not None else curses.A_NORMAL
+                        white_attr = curses.color_pair(10) if tbl["white"] is not None else curses.A_NORMAL
+                        dim_attr = curses.color_pair(5)
+                        line_attr = curses.color_pair(8)
+                        bar_conc_attr = curses.color_pair(11)
+                        bar_req_attr = curses.color_pair(12)
+                    else:
+                        curses.init_pair(1, curses.COLOR_BLUE if light else curses.COLOR_CYAN, -1)
+                        curses.init_pair(2, curses.COLOR_GREEN, -1)
+                        curses.init_pair(3, curses.COLOR_YELLOW, -1)
+                        curses.init_pair(4, curses.COLOR_RED, -1)
+                        curses.init_pair(6, curses.COLOR_CYAN, -1)
+                        curses.init_pair(7, curses.COLOR_MAGENTA, -1)
+                        normal_attr = curses.A_NORMAL
+                        white_attr = curses.A_NORMAL
+                        dim_attr = curses.A_DIM
+                        line_attr = curses.A_DIM
+                        bar_conc_attr = curses.color_pair(1)
+                        bar_req_attr = curses.color_pair(6)
+                    self.has_color = True
+            except curses.error:
+                self.has_color = False
+        if self.has_color:
+            self.attrs = {
+                "normal": normal_attr,
+                "white": white_attr,
+                "dim": dim_attr,
+                "bold": white_attr | curses.A_BOLD,
+                "bold_dim": dim_attr | curses.A_BOLD,
+                "accent": curses.color_pair(1),
+                "accent_bold": curses.color_pair(1) | curses.A_BOLD,
+                "done": curses.color_pair(2),
+                "warn": curses.color_pair(3),
+                "failed": curses.color_pair(4),
+                "failed_bold": curses.color_pair(4) | curses.A_BOLD,
+                "cyan": curses.color_pair(6),
+                "cyan_bold": curses.color_pair(6) | curses.A_BOLD,
+                "violet": curses.color_pair(7),
+                "line": line_attr,
+                "bar_conc": bar_conc_attr,
+                "bar_req": bar_req_attr,
+                "btn_active": curses.color_pair(1) | curses.A_BOLD | curses.A_UNDERLINE,
+                "btn_danger": curses.color_pair(4) | curses.A_BOLD | curses.A_UNDERLINE,
+            }
+        else:
+            self.attrs = {
+                "normal": curses.A_NORMAL,
+                "white": curses.A_NORMAL,
+                "dim": curses.A_DIM,
+                "bold": curses.A_BOLD,
+                "bold_dim": curses.A_DIM | curses.A_BOLD,
+                "accent": curses.A_BOLD,
+                "accent_bold": curses.A_BOLD,
+                "done": curses.A_BOLD,
+                "warn": curses.A_BOLD,
+                "failed": curses.A_BOLD,
+                "failed_bold": curses.A_BOLD,
+                "cyan": curses.A_BOLD,
+                "cyan_bold": curses.A_BOLD,
+                "violet": curses.A_BOLD,
+                "line": curses.A_DIM,
+                "bar_conc": curses.A_BOLD,
+                "bar_req": curses.A_BOLD,
+                "btn_active": curses.A_BOLD | curses.A_UNDERLINE,
+                "btn_danger": curses.A_BOLD | curses.A_UNDERLINE,
+            }
+
+    def size(self):
+        h, w = self.stdscr.getmaxyx()
+        return max(1, h), max(1, w)
+
+    def clear(self):
+        self.stdscr.erase()
+
+    def put(self, y, x, text, style="normal"):
+        h, w = self.size()
+        if y < 0 or y >= h or x < 0 or x >= w:
+            return
+        max_w = w - x
+        # 预留最右下角一格，避免部分 curses 实现写完自动滚屏抛错
+        if y == h - 1 and x + max_w >= w:
+            max_w = max(0, max_w - 1)
+        if max_w <= 0:
+            return
+        s = truncate_width(text, max_w)
+        if not s:
+            return
+        attr = self.attrs.get(style, curses.A_NORMAL)
+        try:
+            self.stdscr.addstr(y, x, s, attr)
+        except curses.error:
+            pass
+
+    def set_cursor(self, y, x, visible=True):
+        try:
+            curses.curs_set(1 if visible else 0)
+        except curses.error:
+            pass
+        if visible:
+            h, w = self.size()
+            if 0 <= y < h and 0 <= x < w:
+                try:
+                    self.stdscr.move(y, x)
+                except curses.error:
+                    pass
 
     def refresh(self):
-        out = []
-        for y, cells in enumerate(self.cells):
-            text = term.row_text(cells, self.codes)
-            if self.shown.get(y) != text:
-                self.shown[y] = text
-                out.append(f"\x1b[{y + 1};1H{text}")
-        y, x, visible = self.cursor or (0, 0, False)
-        if visible and 0 <= y < self.height and 0 <= x < self.width:
-            out.append(f"\x1b[{y + 1};{x + 1}H\x1b[?25h")
-        else:
-            out.append("\x1b[?25l")
-        self.terminal.write("".join(out))
+        self.stdscr.refresh()
 
 
 def _content_frame(w):
@@ -5045,7 +5179,7 @@ def _render_bottom_hint(state, screen, h, ox, cw, lang, page_cur=1, page_total=1
 
 
 def render(state, screen):
-    """把状态画到抽象屏幕（ConsoleScreen 或 StyledGrid/TextGrid）。"""
+    """把状态画到抽象屏幕（CursesScreen 或 StyledGrid/TextGrid）。"""
     h, w = screen.size()
     screen.clear()
     st = state if (state["width"] == w and state["height"] == h) else dict(state, width=w, height=h)
@@ -5463,8 +5597,107 @@ def execute_actions(state, actions, async_refresh=None):
     return state
 
 
-def _full_main(terminal, initial_tab="runs"):
-    screen = ConsoleScreen(terminal)
+def _translate_wch(ch):
+    if isinstance(ch, int):
+        mapping = {
+            curses.KEY_UP: "UP",
+            curses.KEY_DOWN: "DOWN",
+            curses.KEY_LEFT: "LEFT",
+            curses.KEY_RIGHT: "RIGHT",
+            curses.KEY_PPAGE: "PGUP",
+            curses.KEY_NPAGE: "PGDN",
+            curses.KEY_HOME: "HOME",
+            curses.KEY_END: "END",
+            curses.KEY_BACKSPACE: "BACKSPACE",
+            curses.KEY_BTAB: "BTAB",
+            curses.KEY_DC: "DELETE",
+            curses.KEY_ENTER: "ENTER",
+            curses.KEY_RESIZE: "RESIZE",
+            curses.KEY_MOUSE: "MOUSE",
+        }
+        return mapping.get(ch)
+    if ch in ("\n", "\r"):
+        return "ENTER"
+    if ch == "\t":
+        return "TAB"
+    if ch == "\x03":
+        return "CTRL_C"
+    if ch == "\x1b":
+        return "ESC"
+    if ch in ("\x7f", "\x08"):
+        return "BACKSPACE"
+    if ch == " ":
+        return "SPACE"
+    return ch
+
+
+def _parse_esc_seq(seq):
+    """同时解析 CSI (\\x1b[A/B/C/D) 与 SS3 (\\x1bOA/B/C/D) 两种方向键编码。"""
+    mapping = {
+        "[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT",
+        "OA": "UP", "OB": "DOWN", "OC": "RIGHT", "OD": "LEFT",
+        "[H": "HOME", "[F": "END", "OH": "HOME", "OF": "END",
+        "[5~": "PGUP", "[6~": "PGDN", "[3~": "DELETE", "[Z": "BTAB",
+    }
+    return mapping.get(seq)
+
+
+def _read_curses_esc_key(stdscr):
+    """收到裸 \\x1b 时短超时探查后续字节，兼容双方向键编码且不拖慢 Esc。"""
+    stdscr.timeout(25)
+    try:
+        try:
+            c1 = stdscr.get_wch()
+        except curses.error:
+            return "ESC"
+        if c1 not in ("[", "O"):
+            # 不是方向键，是紧跟着按的下一个键（机器忙时两个键会一起到），放回去别吞掉
+            if isinstance(c1, int):
+                curses.ungetch(c1)
+            else:
+                curses.unget_wch(c1)
+            return "ESC"
+        seq = c1
+        for _ in range(3):
+            try:
+                nxt = stdscr.get_wch()
+            except curses.error:
+                break
+            if isinstance(nxt, int):
+                break
+            seq += nxt
+            hit = _parse_esc_seq(seq)
+            if hit:
+                return hit
+            if nxt.isalpha() or nxt == "~":
+                break
+        return "ESC"
+    finally:
+        stdscr.timeout(100)
+
+
+def _curses_main(stdscr, initial_tab="runs", changed_colors=None):
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    try:
+        stdscr.keypad(True)
+    except curses.error:
+        pass
+    try:
+        stdscr.timeout(100)
+    except curses.error:
+        pass
+    try:
+        if _use_color():
+            curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+    except curses.error:
+        pass
+
+    screen = CursesScreen(stdscr)
+    if changed_colors is not None:
+        changed_colors[:] = list(screen.changed_colors)
     h, w = screen.size()
     rd, sd = _load_all_data()
     init_now = time.time()
@@ -5549,21 +5782,38 @@ def _full_main(terminal, initial_tab="runs"):
         if dirty:
             render(state, screen)
 
-        ev = terminal.read()
-        if ev is None:
+        try:
+            ch = stdscr.get_wch()
+        except curses.error:
             continue
-        if ev[0] == "resize":
-            screen.resize()
-            state, actions = handle_event(state, {"type": "resize", "width": screen.width, "height": screen.height})
+        key = _translate_wch(ch)
+        if key == "ESC":
+            key = _read_curses_esc_key(stdscr)
+        if key == "RESIZE":
+            nh, nw = screen.size()
+            state, actions = handle_event(state, {"type": "resize", "width": nw, "height": nh})
             state = execute_actions(state, actions, async_refresh=_trigger_refresh)
             render(state, screen)
             continue
-        if ev[0] == "mouse":
-            state, actions = handle_event(state, {"type": "mouse", "x": ev[1], "y": ev[2], "button": ev[3]})
-            state = execute_actions(state, actions, async_refresh=_trigger_refresh)
-            render(state, screen)
+        if key == "MOUSE":
+            try:
+                _, mx, my, _, bstate = curses.getmouse()
+            except curses.error:
+                continue
+            btn = None
+            if bstate & getattr(curses, "BUTTON4_PRESSED", 0):
+                btn = "wheel_up"
+            elif bstate & getattr(curses, "BUTTON5_PRESSED", 0):
+                btn = "wheel_down"
+            elif bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_RELEASED):
+                btn = "click"
+            if btn:
+                state, actions = handle_event(state, {"type": "mouse", "x": mx, "y": my, "button": btn})
+                state = execute_actions(state, actions, async_refresh=_trigger_refresh)
+                render(state, screen)
             continue
-        key = ev[1]
+        if key is None:
+            continue
         if key == "CTRL_C":
             break
         state, actions = handle_event(state, {"type": "key", "key": key})
@@ -5574,45 +5824,103 @@ def _full_main(terminal, initial_tab="runs"):
     return 0
 
 
-def _dumb_main(terminal, initial_tab="runs"):
-    """TERM=dumb 退化模式：整屏输出 StyledGrid 纯文本。"""
-    h, w = terminal.size()
-    rd, sd = _load_all_data()
-    state = new_state(runs_data=rd, settings_data=sd, now=time.time(), width=w, height=h, initial_tab=initial_tab)
-    if initial_tab in ("stats", "about"):
-        state = execute_actions(state, [{"type": "load_" + initial_tab}])
-    last_refresh = time.time()
+def _decode_raw_keys(text):
+    """在 TERM=dumb 原始字节流里解析普通字符与两种方向键编码。"""
+    keys = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            if i + 1 < n and text[i + 1] in ("[", "O"):
+                for step in (3, 4):
+                    if i + step <= n:
+                        hit = _parse_esc_seq(text[i + 1 : i + step])
+                        if hit:
+                            keys.append(hit)
+                            i += step
+                            break
+                else:
+                    keys.append("ESC")
+                    i += 1
+            else:
+                keys.append("ESC")
+                i += 1
+        else:
+            keys.append(_translate_wch(ch))
+            i += 1
+    return keys
 
-    def draw():
-        grid = StyledGrid(state["height"], state["width"])
-        render(state, grid)
-        terminal.write("\n" + grid.text() + "\n")
 
-    draw()
-    while not state["quit"]:
-        now = time.time()
-        if now - last_refresh >= REFRESH_INTERVAL:
-            last_refresh = now
-            state, actions = handle_event(state, {"type": "tick", "now": now})
-            state = execute_actions(state, actions)
-            draw()
-        ev = terminal.read(0.2)
-        if ev is None or ev[0] != "key":
-            continue
-        if ev[1] == "CTRL_C":
-            break
-        state, actions = handle_event(state, {"type": "key", "key": ev[1]})
-        state = execute_actions(state, actions)
-        if not state["quit"]:
-            draw()
-    return 0
+def _dumb_main(initial_tab="runs"):
+    """TERM=dumb 退化模式：整屏输出 StyledGrid 纯文本，退出恢复终端。"""
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        sz = os.get_terminal_size(fd)
+        w, h = max(1, sz.columns), max(1, sz.lines)
+        rd, sd = _load_all_data()
+        state = new_state(runs_data=rd, settings_data=sd, now=time.time(), width=w, height=h, initial_tab=initial_tab)
+        if initial_tab in ("stats", "about"):
+            state = execute_actions(state, [{"type": "load_" + initial_tab}])
+        last_refresh = time.time()
+
+        def draw():
+            grid = StyledGrid(state["height"], state["width"])
+            render(state, grid)
+            sys.stdout.write("\n" + grid.text() + "\n")
+            sys.stdout.flush()
+
+        draw()
+        while not state["quit"]:
+            now = time.time()
+            if now - last_refresh >= REFRESH_INTERVAL:
+                last_refresh = now
+                state, actions = handle_event(state, {"type": "tick", "now": now})
+                state = execute_actions(state, actions)
+                draw()
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if not r:
+                continue
+            raw = os.read(fd, 64)
+            if not raw:
+                break
+            text = raw.decode("utf-8", "replace")
+            if "\x03" in text:
+                break
+            for key in _decode_raw_keys(text):
+                if key == "CTRL_C":
+                    return 0
+                if key is None:
+                    continue
+                state, actions = handle_event(state, {"type": "key", "key": key})
+                state = execute_actions(state, actions)
+                if state["quit"]:
+                    return 0
+                draw()
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def run_tui(initial_tab="runs"):
-    """启动全屏 TUI；initial_tab 是 TABS 里的一个，退出后自动恢复终端状态。"""
-    dumb = (os.environ.get("TERM") or "").lower() == "dumb"
+    """启动全屏 TUI；initial_tab 是 TABS 里的一个，退出后自动恢复终端状态与自定义颜色。"""
+    os.environ.setdefault("ESCDELAY", "25")
+    if (os.environ.get("TERM") or "").lower() == "dumb":
+        return _dumb_main(initial_tab=initial_tab)
+    changed_colors = []
     try:
-        with term.Terminal(full=not dumb, mouse=not dumb and _use_color()) as terminal:
-            return (_dumb_main if dumb else _full_main)(terminal, initial_tab)
+        return curses.wrapper(_curses_main, initial_tab, changed_colors)
     except KeyboardInterrupt:
         return 0
+    finally:
+        seq = palette.reset_colors_seq(changed_colors)
+        if seq:
+            try:
+                sys.stdout.write(seq)
+                sys.stdout.flush()
+            except OSError:
+                pass

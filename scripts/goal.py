@@ -17,7 +17,6 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plat  # noqa: E402
 import rework  # noqa: E402
 
 STUCK = 3  # 连着几批没往前就停下来换办法
@@ -32,7 +31,7 @@ _QUOTE_RE = re.compile(r"^\s*(?:[-*•]\s*)?([「“\"].+[」”\"])\s*(?:(?:→
 
 
 def _path(state):
-    return plat.join(state, "goal.md")
+    return os.path.join(state, "goal.md")
 
 
 def _walk(text):
@@ -82,15 +81,15 @@ def unlisted(state, batches):
     """没有总清单，新派的又是第 4 批以后：返回一句要补什么。只数最近几天的首批，旧活留下的不算；
     返工、续做、切出来的、清理收尾的和分身不算，派的只有这些就不拦。"""
     def first(b):
-        text = rework._read(plat.join(state, b + ".md"))
+        text = rework._read(os.path.join(state, b + ".md"))
         return (text.strip() and not rework.derived(state, b, text)
-                and not os.path.exists(plat.join(state, b + ".run.txt")))  # 有 run.txt 的是分身
+                and not os.path.exists(os.path.join(state, b + ".run.txt")))  # 有 run.txt 的是分身
 
     new = [b for b in batches if first(b)]
     if not new or items(state) or not os.path.isdir(state):
         return ""
     ran = [f[:-5] for f in os.listdir(state) if f.endswith(".json") and "." not in f[:-5]
-           and time.time() - os.path.getmtime(plat.join(state, f)) < LIST_DAYS * 86400]
+           and time.time() - os.path.getmtime(os.path.join(state, f)) < LIST_DAYS * 86400]
     ran = [b for b in ran if b not in new and first(b)]
     total = len(ran) + len(set(new))
     if total <= LIST_FREE:
@@ -124,9 +123,9 @@ def gaps(state):
 
 def said(state, batch):
     """这一批要做到的用户原话；说明里已经写了的返回空串。"""
-    if rework.batch_of(state, batch) != batch or _said_in(rework._read(plat.join(state, batch + ".md"))):
+    if rework.batch_of(state, batch) != batch or _said_in(rework._read(os.path.join(state, batch + ".md"))):
         return ""
-    want = targets(rework._read(plat.join(state, _root_of(state, batch) + ".md"))) or {}
+    want = targets(rework._read(os.path.join(state, _root_of(state, batch) + ".md"))) or {}
     mine = [f"- {q}" for q, to in quotes(state) if not _skipped(to) and set(re.findall(r"\d+", to)) & set(want)]
     return "\n".join(mine) if quotes(state) else told(state, batch)
 
@@ -152,7 +151,7 @@ def told(state, batch):
     """派这一批的说明、或者编排拆批前的那份说明里，写的用户原话。"""
     root = _root_of(state, batch)
     names = dict.fromkeys((batch, root, re.sub(r"-\d+$", "", root)))
-    return next((x for x in (_said_in(rework._read(plat.join(state, n + ".md"))) for n in names) if x), "")
+    return next((x for x in (_said_in(rework._read(os.path.join(state, n + ".md"))) for n in names) if x), "")
 
 
 def open_items(state):
@@ -199,7 +198,7 @@ def _finished(state, root, ended, left=None):
 def _rows(state):
     """这份总清单记过的账：[(批次, 进度或 stuck, + 或 -)]；换了总清单，以前的不算。"""
     title, out = _title(state), []
-    for line in rework._read(plat.join(state, "ledger.tsv")).splitlines():
+    for line in rework._read(os.path.join(state, "ledger.tsv")).splitlines():
         cols = line.split("\t")
         if len(cols) >= 6 and cols[1] == "goal" and cols[5] == title:
             out.append((cols[2], cols[3], cols[4]))
@@ -236,7 +235,7 @@ def _covered(state, ended, left=None):
     """跑完的这些批做完了清单哪几条：(序号, 是哪几批)。"""
     hit, roots = set(), set()
     for root in dict.fromkeys(_root_of(state, n) for n in ended):
-        want = targets(rework._read(plat.join(state, root + ".md"))) or {}
+        want = targets(rework._read(os.path.join(state, root + ".md"))) or {}
         if want and _finished(state, root, ended, left):
             hit |= {n for n, whole in want.items() if whole}
             roots.add(root)
@@ -266,16 +265,16 @@ def note(state, batch):
         return line
     rework.log(state, "goal", batch, "stuck", "-", _title(state))
     return (f"stuck\n{line}\n连着 {STUCK} 批总进度没往前，别照原样往下派，也不用问用户：先看这几批卡在同一个原因没有，"
-            "用 plan.exe 重新出方案换个做法，或者把剩下的拆成更小、能单独做完的一条")
+            "用 plan.sh 重新出方案换个做法，或者把剩下的拆成更小、能单独做完的一条")
 
 
 def _name(state, root):
     """总验收的名字：写好了还没跑的接着用，跑过的换个新的。返回 (名字, 是不是已经写好)。"""
     name, n = f"{root}-final-check", 1
-    while os.path.exists(plat.join(state, name + ".json")):
+    while os.path.exists(os.path.join(state, name + ".json")):
         n += 1
         name = f"{root}-final-check{n}"
-    return name, os.path.exists(plat.join(state, name + ".md"))
+    return name, os.path.exists(os.path.join(state, name + ".md"))
 
 
 def _notes(state):
@@ -285,7 +284,7 @@ def _notes(state):
 
 def _flaws(state):
     """攒下的看得见的小毛病，不带开头那段说明；没有就是空串。"""
-    text = rework._read(plat.join(state, "minor.md")).replace(rework._MINOR_HEAD, "").strip()
+    text = rework._read(os.path.join(state, "minor.md")).replace(rework._MINOR_HEAD, "").strip()
     return text if _count(text) else ""
 
 
@@ -311,7 +310,7 @@ def _pending(state, name):
     flaws = _flaws(state)
     todo = _todo(state, name, _notes(state), flaws)
     if flaws:
-        os.remove(plat.join(state, "minor.md"))
+        os.remove(os.path.join(state, "minor.md"))
     return todo
 
 
@@ -355,17 +354,17 @@ def _tidy(state, root):
     while len(names) < len(lots):
         n += 1
         name = f"{root}-final-tidy{n if n > 1 else ''}"
-        if not any(os.path.exists(plat.join(state, name + ext)) for ext in (".md", ".json")):
+        if not any(os.path.exists(os.path.join(state, name + ext)) for ext in (".md", ".json")):
             names.append(name)
     for i, (name, lot) in enumerate(zip(names, lots), 1):
-        rework._write(plat.join(state, name + ".md"), "\n".join([
+        rework._write(os.path.join(state, name + ".md"), "\n".join([
             f"# 交付前收尾：{_title(state)}" + (f"（{i}/{len(lots)}）" if len(lots) > 1 else ""), "",
             "## 本批任务：下面这些交付前改完", "",
             "只改列出来的，不加新功能。对照表里每处一行，写证据；动了界面的改完截图。确实做不到的写清卡在哪、试过什么。",
             *([f"要改的多，分成 {len(lots)} 批，这是第 {i} 批；没列在这里的归别的批，不要动。"] if len(lots) > 1 else []), "",
             _todo(state, name, *lot)]))
     if flaws:
-        os.remove(plat.join(state, "minor.md"))
+        os.remove(os.path.join(state, "minor.md"))
     return names
 
 
@@ -374,7 +373,7 @@ def _waiting(state, ended):
     roots, found = {_root_of(state, n) for n in ended}, []
     for f in os.listdir(state):
         m = re.fullmatch(r"((.+)-final-tidy(\d*))\.md", f)
-        if m and m.group(2) in roots and m.group(1) not in ended and not os.path.exists(plat.join(state, m.group(1) + ".json")):
+        if m and m.group(2) in roots and m.group(1) not in ended and not os.path.exists(os.path.join(state, m.group(1) + ".json")):
             found.append((int(m.group(3) or 1), m.group(1)))
     return [name for _, name in sorted(found)]
 
@@ -384,7 +383,7 @@ def _accept(state, name, todo):
     every, walk = quotes(state), re.sub(r"(?m)^#+\s*(.*)$", r"**\1**", _part(text, ACCEPT))
     want = [(q, f"（清单 {to}）") for q, to in every if not _skipped(to)] or [(f"「{t}」", "") for _, _, t in items(state)]
     still = open_items(state)
-    rework._write(plat.join(state, name + ".md"), "\n".join([
+    rework._write(os.path.join(state, name + ".md"), "\n".join([
         f"# 总验收：{_title(state)}", "",
         "## 本批任务：像用户一样，把做好的东西从头用一遍", "",
         "各批单独都过了，现在看拼起来是不是用户要的。当自己是第一次用的用户，在最后一版代码上重新构建、重新起服务，从入口开始走，不拿前面批次的证据充数。", "",
@@ -406,19 +405,19 @@ def _accept(state, name, todo):
 def _closing(state, batch, to=""):
     """总验收做完了，给老板的话：能不能交付，还有什么要照实告诉用户。to 是这条线要合到哪，写了就还没总验收。"""
     runs = [f for f in os.listdir(state) if f.endswith(".out.md") and rework.batch_of(state, f[:-7]) == batch]
-    text = "\n".join(rework._read(plat.join(state, f)) for f in sorted(runs))
+    text = "\n".join(rework._read(os.path.join(state, f)) for f in sorted(runs))
     skip = list(dict.fromkeys(m.strip() for m in re.findall(r"(?m)^[\s\-*•]*没测\**[：:]\**\s*(\S.*)$", text)))
-    left, still, small = rework.left_names(state), open_items(state), rework._read(plat.join(state, "minor.md"))
+    left, still, small = rework.left_names(state), open_items(state), rework._read(os.path.join(state, "minor.md"))
     n = _count(small)
     notes = len(re.findall(r"(?m)^## ", rework._read(rework._left_path(state)))) - len(left)
     bad = ([f"清单第 {'、'.join(still)} 条没做完"] if still else []) + (
         [f"{'、'.join(left)} 还有没改好的，见 {rework._left_path(state)}"] if left else []) + (
         [f"老板自己记的 {notes} 段还没处理，见 {rework._left_path(state)}"] if notes else []) + (
-        [f"还有 {n} 条小毛病，见 {plat.join(state, 'minor.md')}"] if n else [])
-    late = len(re.findall(r"(?m)^[-*•] (?!\W*看不见)", rework._read(plat.join(state, "next.md"))))
+        [f"还有 {n} 条小毛病，见 {os.path.join(state, 'minor.md')}"] if n else [])
+    late = len(re.findall(r"(?m)^[-*•] (?!\W*看不见)", rework._read(os.path.join(state, "next.md"))))
     done = f"这条线做完了，还没总验收，等合到 {to} 后统一做" if to else "总验收过了，可以交付"
     head = ("做到头了，还差：" + "；".join(bad) if bad else done) + (
-        f"。收尾时又看到 {late} 条看得见的小毛病，没改，留到下一版（{plat.join(state, 'next.md')}）" if late else "")
+        f"。收尾时又看到 {late} 条看得见的小毛病，没改，留到下一版（{os.path.join(state, 'next.md')}）" if late else "")
     if to:
         return (head + (f"。总验收等合到 {to} 后统一做" if bad else "")
                 + "：把这条线的用户原话、总验收用例" + ("、还差的" if bad else "") + "抄进那边的 goal.md，别丢"
@@ -483,5 +482,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

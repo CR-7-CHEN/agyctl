@@ -7,21 +7,17 @@
   planner-model/effort ← AGY_CLAUDE_MODEL/AGY_CLAUDE_EFFORT（planner=claude 时）或 CODEX_MODEL/CODEX_EFFORT（planner=codex 时）
 文件一行一个「变量=值」，纯文本解析，不当脚本执行；写入采用同目录临时文件原子替换。
 直接运行：
-  python settings.py env                 输出所有设置项当前生效值
-  python settings.py get <键>            输出单个生效值（支持友好名或变量名）
-  python settings.py role <角色> [--json] 输出某个角色的工具、模型、强度及 auto 解析结果
+  python3 -I settings.py env                 输出所有设置项当前生效值（给 lib.zsh 读取）
+  python3 -I settings.py get <键>            输出单个生效值（支持友好名或变量名）
+  python3 -I settings.py role <角色> [--json] 输出某个角色的工具、模型、强度及 auto 解析结果
 """
 import json
 import math
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plat  # noqa: E402
 
 HEAVY_RANGE = (1, 32)
 WORKERS_RANGE = (1, 32)
@@ -542,7 +538,8 @@ def load_file(home=None):
     path = settings_path(home)
     out = {}
     try:
-        lines = plat.read_text(path).splitlines()
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
     except OSError:
         return out
     for line in lines:
@@ -585,7 +582,7 @@ def save_file(values, home=None):
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        plat.replace(tmp, path)
+        os.replace(tmp, path)
     except Exception:
         try:
             os.remove(tmp)
@@ -596,7 +593,7 @@ def save_file(values, home=None):
 
 def _run_probe(cmd, timeout=10, env=None):
     try:
-        r = plat.run_tool(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except FileNotFoundError:
         return None, f"{cmd[0]} not found"
     except subprocess.TimeoutExpired:
@@ -1049,52 +1046,45 @@ def find_project_state(cwd=None, env=None):
         ).returncode == 0
     except Exception:
         ignored = False
-    return root, f"{root}/{'notes/agy' if ignored else '.agy'}"
-
-
-_ASSIGN_RE = re.compile(r"(?:export\s+)?([A-Za-z_]\w*)=(.*)", re.S)
-
-
-def read_config(state, root=""):
-    """读 <state>/config.zsh，返回 (键 -> 字符串或列表, 失败原因)。
-    Windows 上没有 zsh，只认一行一个「名=值」和「名=(值 值…)」，值里可以用 $ROOT、$STATE 和环境变量；写了别的语句就报错。"""
-    cfg = os.path.join(state, "config.zsh")
-    if not state or not os.path.isfile(cfg):
-        return {}, ""
-    known = {**os.environ, "HOME": os.path.expanduser("~"), "ROOT": root, "STATE": state}
-
-    def words(text):
-        lex = shlex.shlex(text, posix=True)
-        lex.whitespace_split, lex.escape = True, ""  # 反斜杠是路径分隔符，不当转义
-        return [re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: known.get(m.group(1), ""), w) for w in lex]
-
-    out, stmt = {}, ""
-    try:
-        with open(cfg, encoding="utf-8-sig") as f:
-            for line in f:
-                stmt += line
-                m = _ASSIGN_RE.fullmatch(stmt.strip())
-                if not m and words(stmt):
-                    return {}, f"failed to read {cfg}: unsupported line: {stmt.strip()[:80]}"
-                if m and m.group(2).startswith("("):
-                    body = " ".join(words(m.group(2)[1:]))
-                    if not body.endswith(")"):
-                        continue  # 列表可以写成几行
-                    out[m.group(1)] = words(m.group(2)[1:].rsplit(")", 1)[0])
-                elif m:
-                    out[m.group(1)] = "".join(words(m.group(2))[:1])
-                    known[m.group(1)] = out[m.group(1)]
-                stmt = ""
-    except (OSError, ValueError) as e:
-        return {}, f"failed to read {cfg}: {e}"
-    return out, f"failed to read {cfg}: unclosed list" if stmt.strip() else ""
+    return root, os.path.join(root, "notes/agy" if ignored else ".agy")
 
 
 def load_project_config(state, root=""):
-    """<state>/config.zsh 中的项目级设置项（含兼容老键，跳过整机设置）。"""
-    vals, err = read_config(state, root)
-    return {k: v for k, v in vals.items()
-            if v and isinstance(v, str) and k in SPEC_BY_KEY and not SPEC_BY_KEY[k].get("machine")}, err
+    """在干净环境里用 zsh 读取 <state>/config.zsh 中的项目级设置项（含兼容老键，跳过整机设置）。"""
+    if not state:
+        return {}, ""
+    cfg = os.path.join(state, "config.zsh")
+    if not os.path.isfile(cfg):
+        return {}, ""
+    script = (
+        'source "$1" >/dev/null 2>&1 || exit 1\n'
+        'for k in "$@[2,-1]"; do\n'
+        '  if (( ${(P)+k} )); then printf "%s=%s\\0" "$k" "${(P)k}"; fi\n'
+        'done\n'
+    )
+    clean_env = {
+        "HOME": os.environ.get("HOME", os.path.expanduser("~")),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "ROOT": root,
+        "STATE": state,
+    }
+    try:
+        r = subprocess.run(
+            ["zsh", "-f", "-c", script, "agy-settings", cfg, *PROJECT_KEYS],
+            capture_output=True, text=True, timeout=10, env=clean_env,
+        )
+    except Exception as e:
+        return {}, f"failed to read {cfg}: {e}"
+    if r.returncode != 0:
+        return {}, f"failed to read {cfg} (exit {r.returncode})"
+    out = {}
+    for entry in r.stdout.split("\0"):
+        if not entry or "=" not in entry:
+            continue
+        k, _, v = entry.partition("=")
+        if k in SPEC_BY_KEY and not SPEC_BY_KEY[k].get("machine") and v:
+            out[k] = v
+    return out, ""
 
 
 def _legacy_key_for(key, planner_tool):
@@ -1412,7 +1402,7 @@ def _env_lines(env=None, home=None, project_values=None):
     by_key, roles, proj, cur_env, file_vals = _build_resolved_map(env=env, home=home, project_values=project_values)
     lines = [f"{s['key']}={by_key[s['key']]['value']}" for s in SPECS]
     # 兼容老键导出解析后的实际命令行值（auto 已解析），供老脚本或自定义 config.zsh 直接使用
-    cheap = _cheap_worker(roles["worker"])  # 只有查代码的 ask.exe 还在用这两个；派活的模型由 tier.py 定
+    cheap = _cheap_worker(roles["worker"])  # 只有查代码的 ask.sh 还在用这两个；派活的模型由 tier.py 定
     lines.append(f"AGY_MODEL={cheap['model']}")
     lines.append(f"AGY_EFFORT={cheap['effort']}")
     for s in LEGACY_SPECS:
@@ -1492,5 +1482,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main(sys.argv))

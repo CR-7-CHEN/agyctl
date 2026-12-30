@@ -1,21 +1,56 @@
 """一批任务现在真正在跑的程序：进程、CPU、内存、开了多久、监听端口和所在目录。只看不动。"""
 import os
 import re
-import time
-
-import psutil
+import subprocess
 
 import activity
-import plat
 
 
-# agy-heavy 自己的两层（启动器和 Python），列出来只是噪音
-_WRAPPER = re.compile(r'^"?(?:[^"]*/)?(?:agy-heavy\.exe|python[\w.]*"? -X utf8 -I "?(?:[^"]*/)?(?:agy-heavy\.exe|heavy\.py))"?(?=\s|$)', re.I)
-_SHELL_SCRIPT = re.compile(r'^(?:"[^"]*/|\S*/)?(?:zsh|bash|sh|pwsh|powershell)(?:\.exe)?"?\s+(?:-File\s+)?(?!-)(\S*/)([^\s/]+)(?=\s|$)', re.I)
+_WRAPPER = re.compile(r"^\S*/time -l -o \S*agy-heavy")
+_APP = re.compile(r"^/.*?/([^/]+)\.app/Contents/.*?(?=\s--?\w|$)")
+_SHELL_SCRIPT = re.compile(r"^(?:\S*/)?(?:zsh|bash|sh)\s+(?!-)(\S*/)([^\s/]+)(?=\s|$)")
+
+
+def _run(args, timeout):
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=timeout)
+        return r.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def etime_sec(text):
+    """ps 的 etime（[[天-]时:]分:秒）→ 秒。"""
+    day, _, rest = str(text).rpartition("-")
+    try:
+        sec = 0
+        for part in rest.split(":"):
+            sec = sec * 60 + int(part)
+        return sec + int(day or 0) * 86400
+    except ValueError:
+        return 0
+
+
+def parse_ps(out):
+    """ps 输出 → {进程号: {...}}。"""
+    rows = {}
+    for line in out.splitlines():
+        p = line.split(None, 6)
+        if len(p) < 7:
+            continue
+        try:
+            pid = int(p[0])
+            rows[pid] = {
+                "pid": pid, "ppid": int(p[1]), "pgid": int(p[2]), "cpu": float(p[3].replace(",", ".")),
+                "rss": int(p[4]) * 1024, "sec": etime_sec(p[5]), "cmd": p[6].strip(),
+            }
+        except ValueError:
+            continue
+    return rows
 
 
 def tree(rows, root):
-    """root 下面的进程，按父子顺序排好并带上层级；常驻插件（连同它的子进程）不算。rows 是 {进程号: {...}}。"""
+    """root 下面的进程，按父子顺序排好并带上层级；常驻插件（连同它的子进程）不算。"""
     kids = {}
     for r in rows.values():
         kids.setdefault(r["ppid"], []).append(r["pid"])
@@ -28,78 +63,65 @@ def tree(rows, root):
             if k in seen:
                 continue
             seen.add(k)
-            if activity.is_resident_plugin(rows[k]["cmd"]) or rows[k]["cmd"].lower().rstrip('"').endswith("conhost.exe") or "conhost.exe 0x" in rows[k]["cmd"]:
+            if activity.is_resident_plugin(rows[k]["cmd"]) or rows[k]["cmd"].startswith("("):
                 continue
             if _WRAPPER.search(rows[k]["cmd"]):
-                walk(k, depth)
+                walk(k, depth)  # agy-heavy 用来计内存的一层，列出来只是噪音
                 continue
             out.append(dict(rows[k], depth=depth))
             walk(k, depth + 1)
 
     walk(root, 0)
-    # 父进程已经退出的（放到后台的服务）也算这批的
-    for pid in sorted(rows):
-        if pid not in seen and rows[pid]["ppid"] not in rows:
-            seen.add(pid)
-            if not activity.is_resident_plugin(rows[pid]["cmd"]):
+    # 进程组里父进程已经退出的（放到后台的服务）也算这批的
+    if rows[root]["pgid"] == root:
+        for pid in sorted(p for p, r in rows.items() if r["pgid"] == root and p not in seen):
+            if pid not in seen and not activity.is_resident_plugin(rows[pid]["cmd"]):
+                seen.add(pid)
                 out.append(dict(rows[pid], depth=0))
                 walk(pid, 1)
     return out
 
 
-def _row(pid, now):
-    try:
-        p = psutil.Process(pid)
-        with p.oneshot():
-            t = p.cpu_times()
-            return {"pid": pid, "ppid": p.ppid(), "rss": p.memory_info().rss, "sec": max(0, int(now - p.create_time())),
-                    "cmd": plat.cmdline(pid), "used": t.user + t.system, "at": now}
-    except psutil.Error:
-        return None
-
-
-def _cwd(pid):
-    try:
-        return plat.slash(psutil.Process(pid).cwd()).rstrip("/")
-    except (psutil.Error, OSError):
-        return ""
-
-
-def _listening(pids):
-    """{进程号: [监听地址]}；查不到返回 None。"""
-    try:
-        conns = psutil.net_connections("tcp")
-    except (psutil.Error, OSError):
-        return None
-    ports = {}
-    for c in conns:
-        if c.status != psutil.CONN_LISTEN or c.pid not in pids:
-            continue
-        host = {"127.0.0.1": "localhost", "::1": "localhost", "0.0.0.0": "*", "::": "*"}.get(c.laddr.ip, c.laddr.ip)
-        got = ports.setdefault(c.pid, [])
-        if str(c.laddr.port) not in [a.rsplit(":", 1)[-1] for a in got]:
-            got.append(f"{host}:{c.laddr.port}")
-    return ports
+def parse_lsof(out):
+    """lsof -F pfn → ({进程号: [监听地址]}, {进程号: 目录})。"""
+    ports, cwds, pid, fd = {}, {}, 0, ""
+    for line in out.splitlines():
+        tag, val = line[:1], line[1:]
+        if tag == "p":
+            pid = int(val) if val.isdigit() else 0
+        elif tag == "f":
+            fd = val
+        elif tag == "n" and pid:
+            if fd == "cwd":
+                cwds[pid] = val
+            else:
+                addr = val.replace("[::1]", "localhost").replace("127.0.0.1", "localhost")
+                port = addr.rsplit(":", 1)[-1]
+                if port.isdigit() and port not in [a.rsplit(":", 1)[-1] for a in ports.get(pid, [])]:
+                    ports.setdefault(pid, []).append(addr)
+    return ports, cwds
 
 
 def snapshot(rec, prev=()):
-    """一批的进程列表；已经结束或看不到进程表时返回空列表。prev 是上一次的结果：算这段时间的 CPU，查不到端口时沿用它的。"""
+    """一批的进程列表；已经结束或看不到进程表时返回空列表。prev 是上一次的结果：机器忙、lsof 没查完时沿用它的端口和目录。"""
     root = str(rec.get("agy_pid") or "")
     if not root.isdigit():
         root = str(rec.get("pid") or "")
     if not root.isdigit():
         return []
-    now = time.time()
-    rows = {p: row for p in plat.tree(root) if (row := _row(p, now))}
+    rows = parse_ps(_run(["ps", "-axww", "-o", "pid=,ppid=,pgid=,%cpu=,rss=,etime=,args="], 20))
     out = tree(rows, int(root))
+    if not out:
+        return []
+    pids = ",".join(str(r["pid"]) for r in out)
     old = {r["pid"]: r for r in prev or ()}
-    ports = _listening({r["pid"] for r in out}) if out else {}
+    cwds = parse_lsof(_run(["lsof", "-a", "-d", "cwd", "-p", pids, "-Fpfn"], 20))[1]
+    ports = parse_lsof(_run(["lsof", "-nP", "-a", "-p", pids, "-iTCP", "-sTCP:LISTEN", "-Fpfn"], 20))[0]
     for r in out:
         was = old.get(r["pid"]) or {}
-        since, used = (was["at"], was["used"]) if was.get("at", now) < now else (now - max(1, r["sec"]), 0.0)
-        r["cpu"] = max(0.0, r["used"] - used) / (now - since) * 100
-        r["cwd"] = _cwd(r["pid"]) or was.get("cwd", "")
-        r["ports"] = was.get("ports", []) if ports is None else ports.get(r["pid"], [])
+        r["cwd"] = cwds.get(r["pid"]) or was.get("cwd", "")
+        # 目录查到了就说明 lsof 是好的，这时没有端口就是真的没在监听
+        r["ports"] = ports.get(r["pid"]) or ([] if cwds else was.get("ports", []))
     return out
 
 
@@ -112,17 +134,18 @@ def mem_text(n):
 
 def tidy(cmd, cwd=""):
     """命令写短一点：程序只留名字，所在目录下的路径写相对的，别处的长路径只留文件名。"""
-    s = plat.slash(cmd)
-    m = _SHELL_SCRIPT.match(s)
+    s = str(cmd)
+    m = _APP.match(s)
     if m:
-        s = m.group(2) + s[m.end():]
+        s = m.group(1) + s[m.end():]
     else:
-        m = re.match(r'"([^"]*)"|(\S+)', s)
+        m = _SHELL_SCRIPT.match(s)
         if m:
-            head = m.group(1) or m.group(2) or ""
-            s = re.sub(r"\.exe$", "", os.path.basename(head) or head, flags=re.I) + s[m.end():]
+            s = m.group(2) + s[m.end():]
+        else:
+            head, sep, rest = s.partition(" ")
+            s = (os.path.basename(head) or head) + sep + rest
     if len(cwd) > 1:
-        s = re.sub(re.escape(cwd.rstrip("/") + "/"), "", s, flags=re.I)
-    home = plat.slash(os.path.expanduser("~")) + "/"
-    s = re.sub(r'(?<=[\s"])(?:~|[A-Za-z]:|/[^\s/"]+)/(?:[^\s/"]+/)+(?=[^\s/"]+)', "…/", s)
-    return s.replace(home, "~/")
+        s = s.replace(cwd.rstrip("/") + "/", "")
+    s = re.sub(r"(?<=\s)(?:~|/[^\s/]+)/(?:[^\s/]+/)+(?=[^\s/]+)", "…/", s)
+    return s.replace(os.path.expanduser("~") + "/", "~/")

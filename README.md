@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Windows-PowerShell-111827?style=for-the-badge" alt="Windows with PowerShell" />
-  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10 or newer" />
-  <a href="https://github.com/CR-7-CHEN/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/CR-7-CHEN/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="Test status" /></a>
+  <img src="https://img.shields.io/badge/macOS-zsh-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS with zsh" />
+  <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.9 or newer" />
+  <a href="https://github.com/CR-7-CHEN/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/CR-7-CHEN/agyctl/tests.yml?branch=feature_mac&style=for-the-badge&label=Tests" alt="Test status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT license" /></a>
 </p>
 
@@ -35,6 +35,9 @@
   <img src="docs/images/tasks-en.png" width="100%" alt="The agyctl task list: running tasks from several projects, activity charts for the last hour, and the latest steps of the selected task" />
 </p>
 
+> [!NOTE]
+> This is the macOS version, on the `feature_mac` branch. The Windows version is on [`main`](https://github.com/CR-7-CHEN/agyctl).
+
 ## What it is
 
 agyctl has two parts:
@@ -66,7 +69,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 **Running**
 
 - **One queue for heavy jobs.** Builds and tests from every task go through a machine-wide queue that checks memory and CPU headroom first.
-- **Detached runs.** Closing the session doesn't stop a task, and a Claude Code restart or update doesn't reach it. Runs resume after a network drop, and new ones wait until a rate limit resets.
+- **Detached runs.** Closing the session doesn't stop a task, and a task that goes down with a Claude Code restart or update picks up where it left off. Runs resume after a network drop, and new ones wait until a rate limit resets.
 - **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens. A worker that has compacted three times without changing anything is told to stop reading and start on the first item, and a batch that passes 3M is told to wrap up.
 
 **Watching**
@@ -77,31 +80,32 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 
 ## Requirements
 
-- Windows 10 1809 or newer, tested on Windows 11. Windows Terminal is recommended for the dashboard
-- [Git for Windows](https://git-scm.com/download/win), and Python 3.10 or newer. The only dependency is `psutil`, which the installer adds for you
+- macOS with zsh, the only setup it has been tested on
+- git, and Python 3.9 or newer (standard library only, nothing to `pip install`)
 - [Antigravity CLI](https://antigravity.google/docs/cli-overview) (`agy`), signed in
 - Claude Code, Codex or Antigravity as the boss
-- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode`
+- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode` (tested with 2.1.332)
 
 ## Install
 
-Run this in the project folder:
-
-```powershell
-.\install.cmd
+```bash
+git clone -b feature_mac https://github.com/CR-7-CHEN/agyctl.git
+cd agyctl
+./install.sh
 ```
 
 The installer asks for a language, and then it:
 
-- creates `agy-run.exe` and the other commands in `scripts/`, and puts `agyctl.exe` in `~/.local/bin`
-- links the skill (with a junction, so no administrator rights) into `~/.claude/skills/agy`, `~/.codex/skills/agy` and `~/.gemini/skills/agy`, skipping tools you don't have
+- links `agyctl` into `~/.local/bin`
+- links the skill into `~/.claude/skills/agy`, `~/.codex/skills/agy` and `~/.gemini/skills/agy`, skipping tools you don't have
+- copies the small font used by the activity charts to `~/Library/Fonts/agyctl-bars.ttf`
 - tells you whether `agy`, `codex` and `claude` were found
 
-If something else already exists in one of these places, it's left alone. Your `PATH` isn't changed; the installer prints the line to run. You can run it again at any time.
+If something else already exists where a link should go, it's left alone. Your shell config isn't changed, and you can run the installer again at any time.
 
-**Update.** Keep the project folder, because the installed commands point to it. If you move it or switch Python, run `install.cmd` again. Changes to its files take effect right away. Running tasks keep going, and their next stage, such as the review, uses the new version.
+**Update.** Keep the cloned folder, because the links point to it. Run `git pull` there to update. Running tasks keep going, and their next stage, such as the review, uses the new version.
 
-**Uninstall.** Remove each junction with a command like `cmd /c rmdir "%USERPROFILE%\.claude\skills\agy"`. Don't use `rm -rf` or `Remove-Item -Recurse`: they can follow the junction and delete the files in the project folder. Then delete `~/.local/bin/agyctl.exe` and `~/.local/state/agy`.
+**Uninstall.** Delete the links, the font and `~/.local/state/agy`.
 
 ## Quick start
 
@@ -115,7 +119,7 @@ If something else already exists in one of these places, it's left alone. Your `
 
 2. Watch it from any terminal:
 
-   ```powershell
+   ```bash
    agyctl
    ```
 
@@ -123,8 +127,8 @@ If something else already exists in one of these places, it's left alone. Your `
 
 To look around first, open the interface with demo data from the cloned folder. It calls no models and leaves your own state alone:
 
-```powershell
-python docs/demo.py en
+```bash
+python3 -I docs/demo.py en
 ```
 
 ## The dashboard
@@ -305,7 +309,7 @@ In the terminal:
 
 Change settings on the settings page or from the command line:
 
-```powershell
+```bash
 agyctl set reviewer codex
 agyctl set mode gentle
 agyctl unset reviewer
@@ -328,9 +332,9 @@ These are the ones you're most likely to change:
 
 ### Which model does the work
 
-The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. When your Gemini quota runs low, new batches that don't touch the interface switch to Helium at xhigh, and the result says so.
+The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. When your Gemini quota runs low, new batches that don't touch the interface switch to Helium at xhigh, and the result says so. For the same tokens, Neon used about 2.4 times the quota of Helium when we measured it.
 
-```powershell
+```bash
 agyctl set worker-mode helium
 agyctl set worker-mode neon
 agyctl set easy-model gemini-4-neon-medium
@@ -361,7 +365,7 @@ To change the model for a single batch, add a line such as `Worker model: neon x
 
 </details>
 
-To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. `agyctl help` lists the variable names. Write one `NAME=value` per line; other zsh statements are not supported. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) goes into more detail.
+To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. `agyctl help` lists the variable names. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) goes into more detail.
 
 ## Files
 
@@ -369,14 +373,15 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 |---|---|
 | `.agy/` in your repository | Briefs, reports, logs and reviews. It ignores itself, so nothing gets committed. If `notes/` is already git-ignored, `notes/agy/` is used instead. |
 | `~/.local/state/agy/` | Settings, session records and fork worktrees |
-| `~/.local/state/agy/runs/` | One record per run, with its steps and their output. Deleted 7 days after the run ends. |
-| `~/.local/state/agy/keep/` | Copies of the task briefs, reports, reviews and goal lists, so they survive if a work folder is deleted. Not deleted automatically. |
+| `~/.local/state/agy/runs/` | One record per run, with its steps and their output. Only your user account can read the step contents. Deleted 7 days after the run ends. |
+| `~/.local/state/agy/keep/` | Copies of the task briefs, reports, reviews and goal lists, so they survive if a work folder is deleted. Only your user account can read them. Not deleted automatically. |
 
 ## Safety
 
 - **Tasks run without permission prompts.** `agy` is started with `--dangerously-skip-permissions`, because nobody is there to answer. It can run any command your user account can, so only use it where you accept that.
 - **The push block prevents accidents, not intent.** While `agy` runs, `git push` is redirected to a helper that always fails. A model that tries to get around it could.
 - **Read-only runs on `agy` are checked, not sandboxed.** Plans, reviews and questions are told to leave the repository alone, and the script reports any change they might have made. On `codex` and `claude` they use those tools' own read-only modes.
+- **`agy --sandbox` is not used.** In our tests it broke Go builds and local network tests, and still allowed writes to the home directory.
 - **Masking catches common formats only.** Step output is stored on your disk with recognizable secrets removed. A secret in an unusual format can still end up there.
 - **Some things always need your approval:** deleting data, loosening CI or quality checks, and widening allowlists. This is a rule in the prompts and isn't enforced by code.
 
@@ -389,11 +394,11 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 ## Questions and problems
 
 <details>
-<summary><code>agyctl</code> is not recognised</summary>
+<summary><code>agyctl: command not found</code></summary>
 
 <br/>
 
-`~/.local/bin` isn't on your `PATH`. The installer prints the line to run in PowerShell. Open a new terminal afterwards.
+`~/.local/bin` isn't on your `PATH`. The installer prints the line to add to your `~/.zshrc`. Open a new terminal afterwards.
 
 </details>
 
@@ -411,7 +416,18 @@ Another task is working in the same directory, or its builds are waiting for mem
 
 <br/>
 
-They run on their own and are not affected; the number stays the same. Check with `agyctl` before starting a task again.
+They carry on by themselves with the same number once the session is back. Check with `agyctl` before starting a task again.
+
+</details>
+
+<details>
+<summary>Antigravity keeps asking me to sign in again</summary>
+
+<br/>
+
+`agy` and the Antigravity app share one login in the macOS keychain. When several `agy` processes refresh it at the same moment, they compete to write it, and the login can get lost. Since v0.2.1, tasks started by agyctl use the login file that `agy` already keeps for itself, so they no longer write to the keychain. There is nothing to set up.
+
+agyctl never signs in for you and never reads the login. It only turns on a switch built into `agy`, and `agy` does the rest. If the file is no longer valid, or the app is signed in to another account, the keychain is used as before. An `agy` you start yourself in a terminal still uses the keychain. To turn this off, set `AGY_OWN_LOGIN=0`.
 
 </details>
 
@@ -434,11 +450,20 @@ Open the stats page first to see what uses them. Then keep the boss out of the c
 </details>
 
 <details>
-<summary>The dashboard doesn't open, or Git Bash only prints text</summary>
+<summary>The charts show boxes or question marks</summary>
 
 <br/>
 
-The dashboard needs a Windows console: Windows Terminal, PowerShell or cmd. The window of an older Git Bash isn't one, so agyctl prints an overview there instead.
+The terminal hasn't picked up the chart font yet. Quit and reopen it. Over SSH or without the font, agyctl uses ordinary block characters instead.
+
+</details>
+
+<details>
+<summary>Can I use it on Linux?</summary>
+
+<br/>
+
+Not yet. The scripts need zsh and a few macOS tools for memory and process information. A pull request is welcome.
 
 </details>
 
@@ -450,8 +475,8 @@ If agyctl is useful to you, [a star](https://github.com/CR-7-CHEN/agyctl) helps 
 
 Bug reports, ideas and pull requests are welcome in English or Chinese. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to preview a change with demo data, run the tests and find your way around the code. The tests use fake `agy`, `codex` and `claude` commands, so they need no account:
 
-```powershell
-python tests/run.py
+```bash
+sh tests/run.sh
 ```
 
 ## License

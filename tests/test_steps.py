@@ -1,9 +1,9 @@
 """步骤完整内容（stepstore）、上色（highlight）、进程（procs），以及步骤详情页、进程页和日志页选步。"""
 import json
 import os
+import stat
 import subprocess
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -96,6 +96,8 @@ class StepStoreTest(unittest.TestCase):
         row = stepstore.load(self.runs, "a1", "3")
         self.assertEqual((row["c"], row["o"]), (2, "FAIL src/a.test.ts\nTOKEN=***"))
         self.assertEqual(row["p"]["CommandLine"], "pnpm test")
+        mode = stat.S_IMODE(os.stat(os.path.join(self.runs, "a1.detail")).st_mode)
+        self.assertEqual(mode, 0o600)
         self.assertIsNone(stepstore.load(self.runs, "a2", "1"))
 
     def test_edits_become_diffs_against_the_last_seen_version(self):
@@ -136,7 +138,7 @@ class StepStoreTest(unittest.TestCase):
             {"event": "result", "result": {"status": "SUCCESS"}},
         ]
         r = subprocess.run(
-            [*helpers.plat.py(os.path.join(helpers.SCRIPTS_DIR, "stream.py")), os.path.join(self.dir, "b.json"), self.runs, "a1"],
+            ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, "stream.py"), os.path.join(self.dir, "b.json"), self.runs, "a1"],
             input="\n".join(json.dumps(e) for e in events) + "\n", capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -208,51 +210,38 @@ class HighlightTest(unittest.TestCase):
         self.assertEqual(_styles(highlight.tool_lines("a.ts:1:f(x", ["f(x"])[0]).get("f(x"), "warn")
 
 
-def _rows(*rows):
-    return {pid: {"pid": pid, "ppid": ppid, "cmd": cmd, "rss": 0, "sec": 1, "used": 0.0, "at": 0.0} for pid, ppid, cmd in rows}
+PS = """  100     1   100   0.0  20000    10:00 /bin/zsh /x/agy-run.sh
+  101   100   100  12.5 204800    02:05 node /repo/node_modules/.bin/vite --port 5173
+  102   100   100   0.0   1024    02:00 /usr/bin/time -l -o /tmp/agy-heavy-time.X zsh -c pnpm test
+  103   102   100  80.0 512000 1-01:00:00 pnpm test
+  200     1   200   0.0   1024    00:01 other
+"""
 
 
 class ProcsTest(unittest.TestCase):
-    def test_tree_hides_the_queue_wrapper_and_system_programs(self):
-        rows = _rows(
-            (100, 1, "C:/npm/agy.exe --model x"), (101, 100, "node C:/repo/node_modules/vite/bin/vite.js --port 5173"),
-            (102, 100, "C:/skill/scripts/bin/agy-heavy.exe pnpm test"),
-            (103, 102, '"C:/Program Files/Python/python.exe" -X utf8 -I C:/skill/scripts/bin/agy-heavy.exe pnpm test'),
-            (104, 103, "node C:/npm/pnpm.cjs test"), (105, 100, "C:/WINDOWS/system32/conhost.exe 0x4"),
-            (106, 999, "node C:/repo/left-running.js"))
-        self.assertEqual([(r["pid"], r["depth"]) for r in procs.tree(rows, 100)], [(101, 0), (104, 0), (106, 0)])
-        self.assertEqual(procs.tree(rows, 999), [])
+    def test_tree_hides_the_memory_wrapper_and_other_programs(self):
+        rows = procs.tree(procs.parse_ps(PS), 100)
+        self.assertEqual([(r["pid"], r["depth"]) for r in rows], [(101, 0), (103, 0)])
+        self.assertEqual(rows[1]["sec"], 90000)
+        self.assertEqual(procs.tree(procs.parse_ps(PS), 999), [])
 
-    def test_snapshot_of_a_real_server(self):
-        """真起一个监听端口的进程：端口、目录、内存都看得到；父进程退了也还算这一批的。"""
-        code = ("import socket, sys, time; s = socket.create_server(('127.0.0.1', 0)); "
-                "open('port.txt', 'w').write(str(s.getsockname()[1])); time.sleep(900)")
-        middle = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {code!r}])"
-        top = f"import subprocess, sys, time; subprocess.run([sys.executable, '-c', {middle!r}]); time.sleep(900)"
-        p = helpers.plat.spawn_group([sys.executable, "-c", top], cwd=self.dir)
-        self.addCleanup(helpers.kill_proc, p)
-        port = os.path.join(self.dir, "port.txt")
-        end = time.time() + 60
-        while time.time() < end and not (os.path.exists(port) and os.path.getsize(port)):
-            time.sleep(0.05)
-        with open(port, encoding="utf-8") as f:
-            want = [f"localhost:{f.read()}"]
-        rows = procs.snapshot({"agy_pid": str(p.pid)})
-        self.assertEqual([(r["ports"], r["cwd"].lower()) for r in rows], [(want, helpers.plat.slash(os.path.realpath(self.dir)).lower())])
-        self.assertGreater(rows[0]["rss"], 1 << 20)
-        with mock.patch.object(procs, "_listening", return_value=None):  # 这次没查到端口，沿用上次的
-            self.assertEqual(procs.snapshot({"agy_pid": str(p.pid)}, rows)[0]["ports"], want)
-        self.assertEqual((procs.snapshot({"agy_pid": ""}), procs.snapshot({"agy_pid": "0"})), ([], []))
+    def test_ports_and_folders_survive_a_slow_lsof(self):
+        def fake(args, timeout):
+            if args[0] == "ps":
+                return PS
+            return "p101\nfcwd\nn/repo\n" if "cwd" in args else "p101\nf20\nn127.0.0.1:5173\nf21\nn[::1]:5173\n"
 
-    def setUp(self):
-        self.dir = helpers.make_temp_dir("agy-procs-")
-        self.addCleanup(helpers.rmtree_safe, self.dir)
+        with mock.patch.object(procs, "_run", fake):
+            first = procs.snapshot({"agy_pid": "100"})
+        self.assertEqual((first[0]["ports"], first[0]["cwd"]), (["localhost:5173"], "/repo"))
+        with mock.patch.object(procs, "_run", lambda a, t: PS if a[0] == "ps" else ""):
+            again = procs.snapshot({"agy_pid": "100"}, first)
+            self.assertEqual((again[0]["ports"], again[0]["cwd"]), (["localhost:5173"], "/repo"))
+            self.assertEqual(procs.snapshot({"agy_pid": ""}), [])
 
     def test_commands_are_shortened(self):
-        self.assertEqual(procs.tidy('"C:/Program Files/nodejs/node.exe" D:/repo/server.js', "d:/repo"), "node server.js")
-        self.assertEqual(procs.tidy("C:/Git/bin/bash.exe D:/a/b/build.sh one"), "build.sh one")
-        self.assertEqual(procs.tidy("powershell.exe -File D:/a/b/run.ps1 -Fast"), "run.ps1 -Fast")
-        self.assertEqual(procs.tidy("node D:/other/place/tool.js x", "D:/repo"), "node …/tool.js x")
+        self.assertEqual(procs.tidy("/opt/bin/node /repo/server.js", "/repo"), "node server.js")
+        self.assertEqual(procs.tidy("/bin/zsh /a/b/agy-run.sh one"), "agy-run.sh one")
         self.assertEqual(procs.mem_text(1536 * 1024 * 1024), "1.5 GB")
 
 

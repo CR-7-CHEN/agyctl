@@ -1,4 +1,4 @@
-"""只读查询脚本 ask.exe 与 q 编号在 status/agyctl/tui/settings 中的完整单测。"""
+"""只读查询脚本 ask.sh 与 q 编号在 status/agyctl/tui/settings 中的完整单测。"""
 import json
 import os
 import subprocess
@@ -18,13 +18,14 @@ import stop  # noqa: E402
 import tui  # noqa: E402
 import watch  # noqa: E402
 
+ASK_SH = os.path.join(helpers.SCRIPTS_DIR, "ask.sh")
 AGYCTL = os.path.join(helpers.SCRIPTS_DIR, "agyctl")
 
 
 def _make_fake_agy_ask(bin_dir, rec_file):
     """假 agy：记录每次调用参数、并发窗口、支持长输出、追问增量 token、改仓库、出错、限流。"""
     script = f"""#!/usr/bin/env python3
-import json, msvcrt, os, sys, time
+import fcntl, json, os, sys, time
 
 args = sys.argv[1:]
 if "--help" in args or "-h" in args:
@@ -37,7 +38,7 @@ if args and args[0] == "models":
     print("gemini-helium-high\\tGemini Helium (High)")
     sys.exit(0)
 
-prompt = sys.stdin.read()
+prompt = args[args.index("-p") + 1] if "-p" in args and args.index("-p") + 1 < len(args) else ""
 conv_in = args[args.index("--conversation") + 1] if "--conversation" in args and args.index("--conversation") + 1 < len(args) else ""
 rec = {json.dumps(rec_file)}
 active_file = rec + ".active"
@@ -46,11 +47,7 @@ lock_file = rec + ".lock"
 
 def update_active(delta):
     with open(lock_file, "a+", encoding="utf-8") as lf:
-        while True:
-            try:
-                lf.seek(0); msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1); break
-            except OSError:
-                time.sleep(0.01)
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         cur = 0
         if os.path.exists(active_file):
             try:
@@ -69,7 +66,7 @@ def update_active(delta):
         if cur > prev_max:
             with open(max_file, "w", encoding="utf-8") as mf:
                 mf.write(str(cur))
-        lf.seek(0); msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 update_active(1)
 try:
@@ -218,7 +215,7 @@ class AskTest(unittest.TestCase):
         with open(q_file, "w", encoding="utf-8") as f:
             f.write(long_q + "\n")
         res = subprocess.run(
-            [*helpers.script("ask"), "-f", q_file],
+            ["zsh", ASK_SH, "-f", q_file],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
@@ -253,7 +250,7 @@ class AskTest(unittest.TestCase):
         # 两个问题同时跑（用栅栏确认真并发，无多余固定等待）
         go2 = self.rec_file + ".go2"
         res2 = subprocess.run(
-            [*helpers.script("ask"), "并发问题一", "并发问题二"],
+            ["zsh", ASK_SH, "并发问题一", "并发问题二"],
             cwd=self.repo,
             env=self._env({"FAKE_ASK_BARRIER_TARGET": "2", "FAKE_ASK_BARRIER_GO": go2}),
             capture_output=True, text=True, timeout=120,
@@ -273,7 +270,7 @@ class AskTest(unittest.TestCase):
             mf.write("0")
         go3 = self.rec_file + ".go3"
         res4 = subprocess.run(
-            [*helpers.script("ask"), "题A", "题B", "题C", "题D"],
+            ["zsh", ASK_SH, "题A", "题B", "题C", "题D"],
             cwd=self.repo,
             env=self._env({"FAKE_ASK_BARRIER_TARGET": "3", "FAKE_ASK_BARRIER_GO": go3}),
             capture_output=True, text=True, timeout=120,
@@ -285,7 +282,7 @@ class AskTest(unittest.TestCase):
 
     def test_resume_same_session_and_token_delta(self):
         r1 = subprocess.run(
-            [*helpers.script("ask"), "第一问"],
+            ["zsh", ASK_SH, "第一问"],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
@@ -294,7 +291,7 @@ class AskTest(unittest.TestCase):
         self.assertTrue(conv1)
 
         r2 = subprocess.run(
-            [*helpers.script("ask"), "--resume", "q1", "接着问第二句"],
+            ["zsh", ASK_SH, "--resume", "q1", "接着问第二句"],
             cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
@@ -313,7 +310,7 @@ class AskTest(unittest.TestCase):
 
     def test_long_answer_truncated_to_15_lines(self):
         r = subprocess.run(
-            [*helpers.script("ask"), "给我长答案"],
+            ["zsh", ASK_SH, "给我长答案"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "long"}), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -327,7 +324,7 @@ class AskTest(unittest.TestCase):
     def test_repo_modified_warns_unless_other_agy_running(self):
         # 没有其他 agy 在跑 -> 必须警告且返回 3
         r1 = subprocess.run(
-            [*helpers.script("ask"), "查一下"],
+            ["zsh", ASK_SH, "查一下"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "mutate"}), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 3, r1.stderr + r1.stdout)
@@ -340,7 +337,7 @@ class AskTest(unittest.TestCase):
 
         # 它从头到尾只读过，文件是老板会话自己改的 -> 不警告，答案照常给
         r_other = subprocess.run(
-            [*helpers.script("ask"), "只读着查"],
+            ["zsh", ASK_SH, "只读着查"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "others_edit"}), capture_output=True, text=True, timeout=120,
         )
         self.assertTrue(os.path.exists(os.path.join(self.repo, "dirty_by_ask.txt")))
@@ -349,12 +346,12 @@ class AskTest(unittest.TestCase):
         os.remove(os.path.join(self.repo, "dirty_by_ask.txt"))
 
         # 同目录有别的 agy 在跑（活着的 kind=agy 记录）-> 不误报警告且返回 0
-        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])
+        sleeper = subprocess.Popen(["sleep", "900"])
         try:
             with open(os.path.join(self.home, "runs", "a99.rec"), "w", encoding="utf-8") as f:
                 f.write(f"kind=agy\nrole=lead\nroot={self.repo}\npid={sleeper.pid}\nstart={int(time.time())}\nrun={int(time.time())}\n")
             r2 = subprocess.run(
-                [*helpers.script("ask"), "再查一下"],
+                ["zsh", ASK_SH, "再查一下"],
                 cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "mutate"}), capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
@@ -367,7 +364,7 @@ class AskTest(unittest.TestCase):
 
     def test_error_and_ratelimit_one_line_messages(self):
         r_err = subprocess.run(
-            [*helpers.script("ask"), "出错测试"],
+            ["zsh", ASK_SH, "出错测试"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "error"}), capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(r_err.returncode, 0)
@@ -377,7 +374,7 @@ class AskTest(unittest.TestCase):
         self.assertIn("database exploded", err_lines[0])
 
         r_rl = subprocess.run(
-            [*helpers.script("ask"), "限流测试"],
+            ["zsh", ASK_SH, "限流测试"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "ratelimit"}), capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(r_rl.returncode, 0)
@@ -386,7 +383,7 @@ class AskTest(unittest.TestCase):
         self.assertIn("触发限流", rl_lines[0])
 
         r_empty = subprocess.run(
-            [*helpers.script("ask"), "空输出测试"],
+            ["zsh", ASK_SH, "空输出测试"],
             cwd=self.repo, env=self._env({"FAKE_ASK_MODE": "empty"}), capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(r_empty.returncode, 0)
@@ -397,7 +394,7 @@ class AskTest(unittest.TestCase):
     def test_agyctl_commands_and_tui_support_q_id(self):
         env = self._env({"FAKE_ASK_SLEEP": "300"})
         proc = subprocess.Popen(
-            [*helpers.script("ask"), "排队时队首多久看一次"],
+            ["zsh", ASK_SH, "排队时队首多久看一次"],
             cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
@@ -410,17 +407,17 @@ class AskTest(unittest.TestCase):
                             break
                 time.sleep(0.1)
             # list / status / status q1 / log q1 均认得 q1
-            r_list = subprocess.run([*helpers.script("agyctl"), "list"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            r_list = subprocess.run([AGYCTL, "list"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r_list.returncode, 0, r_list.stderr)
             self.assertIn("q1", r_list.stdout)
             self.assertIn("正在查", r_list.stdout)
 
-            r_st = subprocess.run([*helpers.script("agyctl"), "status", "q1"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            r_st = subprocess.run([AGYCTL, "status", "q1"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r_st.returncode, 0, r_st.stderr)
             self.assertIn("正在查", r_st.stdout)
             self.assertIn("排队时队首多久看一次", r_st.stdout)
 
-            r_log = subprocess.run([*helpers.script("agyctl"), "log", "q1"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            r_log = subprocess.run([AGYCTL, "log", "q1"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r_log.returncode, 0, r_log.stderr)
             self.assertIn("q1", r_log.stdout)
 
@@ -444,12 +441,12 @@ class AskTest(unittest.TestCase):
             self.assertIn("查 1", txt)
 
             # 正在跑时拒绝 --resume q1
-            r_busy = subprocess.run([*helpers.script("ask"), "--resume", "q1", "再问"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            r_busy = subprocess.run(["zsh", ASK_SH, "--resume", "q1", "再问"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r_busy.returncode, 2)
             self.assertIn("还在跑", r_busy.stdout + r_busy.stderr)
 
             # stop q1
-            r_stop = subprocess.run([*helpers.script("agyctl"), "stop", "q1", "-y"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+            r_stop = subprocess.run([AGYCTL, "stop", "q1", "-y"], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r_stop.returncode, 0, r_stop.stderr + r_stop.stdout)
             self.assertIn("q1", r_stop.stdout)
         finally:
@@ -460,14 +457,14 @@ class AskTest(unittest.TestCase):
                 proc.communicate(timeout=120)
 
         # wait 已完成的 q1 返回 0 或记录退出码（不报错说不认识 q1）
-        r_wait = subprocess.run([*helpers.script("agyctl"), "wait", "q1"], cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120)
+        r_wait = subprocess.run([AGYCTL, "wait", "q1"], cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120)
         self.assertNotIn("bad id", r_wait.stderr.lower())
         self.assertNotIn("不对", r_wait.stderr)
         self.assertIn("q1", r_wait.stdout)
 
         # 详情页展示问题与答案（沿用现有 doc 页，无插话项）
         env_done = self._env()
-        r_q2 = subprocess.run([*helpers.script("ask"), "排队时队首多久看一次"], cwd=self.repo, env=env_done, capture_output=True, text=True, timeout=120)
+        r_q2 = subprocess.run(["zsh", ASK_SH, "排队时队首多久看一次"], cwd=self.repo, env=env_done, capture_output=True, text=True, timeout=120)
         self.assertEqual(r_q2.returncode, 0, r_q2.stderr + r_q2.stdout)
         q2_rec = status.lookup("q2", home=self.home, who=status.TERMINAL_WHO, cleanup=False, lang="zh")
         self.assertTrue(q2_rec["ok"])

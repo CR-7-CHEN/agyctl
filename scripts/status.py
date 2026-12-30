@@ -1,11 +1,11 @@
 """/agy status 的实现：按主会话分组，看 agy 和 codex 在干啥。分组规则见 session.py。
 也提供不打印的结构化查询与格式化函数，供 agyctl（命令行与 TUI）复用。
-用法（status.exe 转过来；开头多写的 status、状态 会被忽略）：
-  status.exe                 本组（主会话，侧边聊天和带着对话开出来的子会话也在里面），外加当前项目的模式、最近提交
-  status.exe <编号>           某一个 agy（如 a12）或 codex（如 c3）：在干啥、用了多久、最近几步、结果
-  status.exe <组编号>         某一组：应用里的会话编号或会话 ID 的前几位（至少 4 位，可带 local_ 前缀）；
+用法（status.sh 转过来；开头多写的 status、状态 会被忽略）：
+  status.sh                 本组（主会话，侧边聊天和带着对话开出来的子会话也在里面），外加当前项目的模式、最近提交
+  status.sh <编号>           某一个 agy（如 a12）或 codex（如 c3）：在干啥、用了多久、最近几步、结果
+  status.sh <组编号>         某一组：应用里的会话编号或会话 ID 的前几位（至少 4 位，可带 local_ 前缀）；
                             给的是侧边聊天、子会话的编号，就显示它所在的组
-  status.exe list             所有组（跨项目）
+  status.sh list             所有组（跨项目）
 登记在 AGY_HOME（默认 ~/.local/state/agy）/runs；结束超过 7 天的自动清掉。"""
 import glob
 import json
@@ -22,13 +22,12 @@ import boss_info  # noqa: E402
 import gate  # noqa: E402
 import goal  # noqa: E402
 import i18n  # noqa: E402
-import plat  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 import tell  # noqa: E402
 
 HOME = session.HOME
-RUNS = plat.join(HOME, "runs")
+RUNS = os.path.join(HOME, "runs")
 KEEP = 7 * 86400
 LIVE = ("running", "queued", "new")
 TERMINAL_WHO = {"client": "terminal", "sid": "", "host": "", "kind": "", "group": ""}
@@ -96,7 +95,7 @@ def _clip(text, max_w):
 
 
 def _runs_dir(home=None):
-    return plat.join(home or HOME, "runs")
+    return os.path.join(home or HOME, "runs")
 
 
 _BOSS_APP_NAMES = {
@@ -118,7 +117,7 @@ def read_boss_last(home=None):
                 return res
     except Exception:
         pass
-    path = plat.join(base, "boss.last")
+    path = os.path.join(base, "boss.last")
     return load(path)
 
 
@@ -143,7 +142,7 @@ def read_todo(code, home=None):
     """读取 $AGY_HOME/runs/<code>.todo（JSON），无效或为空返回 None。"""
     if not code:
         return None
-    path = plat.join(_runs_dir(home), f"{code}.todo")
+    path = os.path.join(_runs_dir(home), f"{code}.todo")
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -205,11 +204,11 @@ def set_priority(code, prio, home=None):
     if val not in ("high", "normal"):
         return {"ok": False, "error": f"Invalid priority: {prio}", "code": code, "prio": val, "updated": []}
     runs_dir = _runs_dir(home)
-    rec_path = plat.join(runs_dir, f"{code}.rec")
+    rec_path = os.path.join(runs_dir, f"{code}.rec")
     if not os.path.isfile(rec_path):
         return {"ok": False, "error": f"{code} not found", "code": code, "prio": val, "updated": []}
     targets = [code]
-    for p in glob.glob(plat.join(runs_dir, "*.rec")):
+    for p in glob.glob(os.path.join(runs_dir, "*.rec")):
         kcode = os.path.basename(p)[:-4]
         if kcode == code:
             continue
@@ -217,9 +216,10 @@ def set_priority(code, prio, home=None):
         if krec.get("parent") == code and krec.get("kind") != "review":
             targets.append(kcode)
     for tcode in targets:
-        tp = plat.join(runs_dir, f"{tcode}.rec")
+        tp = os.path.join(runs_dir, f"{tcode}.rec")
         try:
-            plat.append(tp, f"prio={val}\n")
+            with open(tp, "a", encoding="utf-8") as f:
+                f.write(f"prio={val}\n")
         except OSError as e:
             return {"ok": False, "error": str(e), "code": code, "prio": val, "updated": []}
     return {"ok": True, "error": "", "code": code, "prio": val, "updated": targets, "forks": targets[1:]}
@@ -229,7 +229,7 @@ def all_runs(now=None, home=None, cleanup=True):
     now = time.time() if now is None else now
     runs_dir = _runs_dir(home)
     runs, prios = [], {}
-    for p in glob.glob(plat.join(runs_dir, "*.rec")):
+    for p in glob.glob(os.path.join(runs_dir, "*.rec")):
         code = os.path.basename(p)[:-4]
         r = load(p)
         r["code"] = code
@@ -248,7 +248,7 @@ def all_runs(now=None, home=None, cleanup=True):
         if cleanup and st not in LIVE and now - r["last"] > KEEP:
             for ext in (".rec", ".steps", ".beat", ".out", ".vars", ".todo", ".detail", ".use"):
                 try:
-                    os.remove(plat.join(runs_dir, code + ext))
+                    os.remove(os.path.join(runs_dir, code + ext))
                 except OSError:
                     pass
             continue
@@ -492,9 +492,9 @@ def footer_info(home=None):
     base = home or HOME
     gs = gate.snapshot(home=base)
     fork_cap, fork_why = gate.forks(_workers_setting(home=base), home=base)
-    old = plat.join(os.environ.get("TMPDIR") or "/tmp", "agy-codex.lock")
-    opid = read(plat.join(old, "pid"))
-    old_lock = read(plat.join(old, "who")) if opid and alive(opid) else ""
+    old = os.path.join(os.environ.get("TMPDIR") or "/tmp", "agy-codex.lock")
+    opid = read(os.path.join(old, "pid"))
+    old_lock = read(os.path.join(old, "who")) if opid and alive(opid) else ""
     return {
         "heavy": gs["heavy"],
         "pressure": gs["pressure"],
@@ -924,7 +924,7 @@ def format_project(cwd=None, lang=None):
     cur_lang = i18n.resolve_lang(lang)
     def git(*a):
         try:
-            return subprocess.run(["git", "--no-optional-locks", *a], cwd=cwd, capture_output=True, text=True, timeout=10).stdout
+            return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, timeout=10).stdout
         except Exception:
             return ""
     root = git("rev-parse", "--show-toplevel").strip()
@@ -933,8 +933,8 @@ def format_project(cwd=None, lang=None):
     state = os.environ.get("AGY_STATE")
     if not state:
         ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "notes/agy/probe"]).returncode == 0
-        state = plat.join(root, "notes/agy" if ignored else ".agy")
-    fa = plat.join(state, "full-auto")
+        state = os.path.join(root, "notes/agy" if ignored else ".agy")
+    fa = os.path.join(state, "full-auto")
     if os.path.exists(fa):
         mode = i18n.t("cli.status.project_auto", cur_lang, info=read(fa))
     else:
@@ -1058,8 +1058,8 @@ def format_detail(r, runs, now=None, sessions=None, who=None, lang=None, max_w=N
             lines.extend(_render_table_row(indent, grp_label, fields, widths, max_w=max_w))
     state, batch = r.get("state", ""), r.get("batch", "")
     if r.get("kind") == "ask":
-        q_file = r.get("question_file") or plat.join(state, "ask", r["code"] + ".q.md")
-        ans_file = r.get("ask_file") or plat.join(state, "ask", r["code"] + ".md")
+        q_file = r.get("question_file") or os.path.join(state, "ask", r["code"] + ".q.md")
+        ans_file = r.get("ask_file") or os.path.join(state, "ask", r["code"] + ".md")
         q_txt = " ".join(read(q_file).split()) if (q_file and os.path.exists(q_file)) else (r.get("title") or "")
         if q_txt:
             lines.append(i18n.t("cli.status.detail_question", cur_lang, question=short(q_txt, 120)))
@@ -1074,22 +1074,22 @@ def format_detail(r, runs, now=None, sessions=None, who=None, lang=None, max_w=N
                 lines.append("  " + short(x, 120))
         return "\n".join(_clip(ln, max_w) for ln in lines)
     if r.get("kind") == "codex":
-        plan = plat.join(state, batch + ".plan.md")
+        plan = os.path.join(state, batch + ".plan.md")
         if os.path.exists(plan):
             lines.append(i18n.t("cli.status.detail_plan", cur_lang, path=plan))
         return "\n".join(_clip(ln, max_w) for ln in lines)
-    out = plat.join(state, batch + ".out.md")
+    out = os.path.join(state, batch + ".out.md")
     if r["st"] == "done" and os.path.exists(out):
         lines.append(i18n.t("cli.status.detail_report", cur_lang, path=out))
         for x in [x for x in read(out).splitlines() if x.strip()][:8]:
             lines.append("  " + short(x, 120))
-    p = plat.join(state, batch + ".ask.md")
+    p = os.path.join(state, batch + ".ask.md")
     if os.path.exists(p):
         lines.append(i18n.t("cli.status.detail_ask", cur_lang, path=p))
     unread = tell.notes(state, batch, r["code"], RUNS)[1]
     if unread:
         lines.append(i18n.t("cli.status.detail_inbox", cur_lang, n=len(unread), age=i18n.dur(tell.waited(unread, now), cur_lang),
-                            path=plat.join(state, batch + ".inbox.md")))
+                            path=os.path.join(state, batch + ".inbox.md")))
     return "\n".join(_clip(ln, max_w) for ln in lines)
 
 
@@ -1412,5 +1412,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

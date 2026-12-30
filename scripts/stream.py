@@ -1,11 +1,11 @@
-"""读 agy --output-format stream-json 的输出（agy-run.exe 用管道接过来）。
+"""读 agy --output-format stream-json 的输出（agy-run.sh 用管道接过来）。
 - 一开始拿到会话 ID 就记进登记，批次的 .json 还没有时先写一份只含会话 ID 的，中途被打断也能续接；
 - 每开始、结束一个工具步骤，记一行到 runs/<编号>.steps，查状态时能看到 agy 正在干啥、上一步结果；
 - 发现调用自带子代理（subagent、swarm、workflow、teamwork）就记下次数；
 - 每一步的命令原文、输出和改动写进 runs/<编号>.detail，给 agyctl 的步骤详情页看（见 stepstore.py）；
 - 上下文压缩了几次还没动过一处代码，就留话提醒它先动手（见 nudge）；
 - 最后的结果原样写成批次的 .json，内容和以前 --output-format json 一样，记账照旧。
-用法：python stream.py <批次.json> <runs 目录> <编号>"""
+用法：python3 -I stream.py <批次.json> <runs 目录> <编号>"""
 import hashlib
 import json
 import os
@@ -16,7 +16,6 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cmdparse  # noqa: E402
-import plat  # noqa: E402
 import stepstore  # noqa: E402
 
 KEYS = ("CommandLine", "Command", "Path", "AbsolutePath", "TargetFile", "File", "Query", "Pattern", "Url", "Uri")
@@ -79,14 +78,15 @@ def _write_todo(runs, code, items):
 
 
 def append(path, line):
-    plat.append(path, line + "\n")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
 
 
 def put(path, text):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    plat.replace(tmp, path)
+    os.replace(tmp, path)
 
 
 def short(s, n):
@@ -344,7 +344,7 @@ def tree_state(root):
     out = b""
     for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD", "--shortstat"]):
         try:
-            p = subprocess.run(["git", "--no-optional-locks", "-C", root, *args], capture_output=True, timeout=20)
+            p = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=20)
         except (OSError, subprocess.SubprocessError):
             return ""
         if p.returncode:
@@ -506,5 +506,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     main()

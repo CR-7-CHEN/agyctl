@@ -537,7 +537,7 @@ class I18nUnitTest(unittest.TestCase):
             ["bogus"],
         ):
             with self.subTest(args=args):
-                r = subprocess.run([*helpers.script("agyctl"), *args], cwd=outside, env=env, capture_output=True, text=True, timeout=120)
+                r = subprocess.run([AGYCTL, *args], cwd=outside, env=env, capture_output=True, text=True, timeout=120)
                 toks = user_tokens + (["pytest", "tests"] if args == ["log", "a1"] else [])
                 bad = [
                     w for w in unexpected_english_words(r.stdout + "\n" + r.stderr, toks)

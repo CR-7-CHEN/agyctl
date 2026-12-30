@@ -16,9 +16,6 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plat  # noqa: E402
-
 READ_TOOLS = ("Read", "Grep", "Glob")
 WEB_TOOLS = ("WebSearch", "WebFetch")
 DENIED_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash")
@@ -125,26 +122,23 @@ def main(argv=None):
     sid = a.resume or a.session_id
     with open(a.log, "a", encoding="utf-8") as log:
         try:
-            cmd = build_cmd(a)
-            head = plat.tool(cmd[0])
-            if head is None:
-                raise FileNotFoundError("找不到 claude")
-            p = plat.spawn_group([*head, *cmd[1:]], stdin=sys.stdin, stdout=subprocess.PIPE, stderr=log, env=clean_env(os.environ))
+            p = subprocess.Popen(build_cmd(a), stdin=sys.stdin, stdout=subprocess.PIPE, stderr=log, env=clean_env(os.environ))
         except OSError as e:
             log.write(f"claude 启动失败：{e}\n")
             print(f"?\t{sid}\t?\t?\t?")
             return 127
         for s in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(s, lambda _n, _f: plat.kill_group(p.pid))
+            signal.signal(s, lambda n, _f: p.send_signal(n))
         info = summarize(*read_stream(beating(p.stdout, a.beat)), sid)
         rc = p.wait()
+        rc = rc if rc >= 0 else 128 - rc
         if sid and info["sid"] != sid:
             log.write(f"session id mismatch: expected={sid} actual={info['sid']}\nsession id: {info['sid']}\n")
         if rc == 0:
             tmp = f"{a.out}.tmp.{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(info["text"])
-            plat.replace(tmp, a.out)
+            os.replace(tmp, a.out)
         elif info["text"].strip():
             log.write("\n".join(info["text"].strip().splitlines()[-20:]) + "\n")
     print("\t".join(info[k] for k in ("tokens", "sid", "cache_read", "cost", "calls")))
@@ -152,5 +146,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

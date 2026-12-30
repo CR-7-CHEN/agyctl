@@ -3,20 +3,32 @@
 登记里记下 stopped 和 stopped_by（是哪个会话、终端还是界面停的）；停完打印续接的命令，接着同一个会话做，已经做的不白费。分身的工作目录和分支都留着。
 用法：stop.py <编号>"""
 import os
+import signal
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activity  # noqa: E402
 import i18n  # noqa: E402
-import plat  # noqa: E402
 import session  # noqa: E402
+
+
+def send(pid, sig):
+    """它自己是进程组的头就整组发（连同它跑的命令），不是就只发给它。"""
+    try:
+        pid = int(pid)
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except (ValueError, OSError):
+        pass
 
 
 def _rec_path(code, home=None):
     if home is None:
         return activity.rec_path(code)
-    return plat.join(home, "runs", code + ".rec")
+    return os.path.join(home, "runs", code + ".rec")
 
 
 def _load_runs(home=None):
@@ -24,7 +36,7 @@ def _load_runs(home=None):
         return activity.load_runs()
     import glob
     out = []
-    for p in glob.glob(plat.join(home, "runs", "*.rec")):
+    for p in glob.glob(os.path.join(home, "runs", "*.rec")):
         r = session.load(p)
         r["code"] = os.path.basename(p)[:-4]
         out.append(r)
@@ -32,7 +44,8 @@ def _load_runs(home=None):
 
 
 def add(code, line, home=None):
-    plat.append(_rec_path(code, home), line + "\n")
+    with open(_rec_path(code, home), "a", encoding="utf-8") as f:
+        f.write(line + "\n")
 
 
 def _is_reviewing_live(r, all_rs):
@@ -84,7 +97,7 @@ def describe_target(code, home=None, lang="en"):
     cur_lang = i18n.resolve_lang(lang)
     code = (code or "").strip().lower()
     if not code:
-        return {"ok": False, "exit_code": 2, "already_stopped": False, "error": "Usage: agy-stop.exe <id>"}
+        return {"ok": False, "exit_code": 2, "already_stopped": False, "error": "Usage: agy-stop.sh <id>"}
     r = session.load(_rec_path(code, home))
     if not r:
         err = i18n.t("cli.stop.not_found", cur_lang, code=code) if cur_lang == "zh" else f"{code} not found (run agyctl list)"
@@ -123,19 +136,23 @@ def stop_run(code, home=None, timeout=15.0, lang="en", source=None):
     r = info["run"]
     workers = info["workers"]
     targets = [r] + list(info.get("extra_targets") or [])
+    seen_pids = set()
     now = int(time.time())
     by = source or session.source_label(session.who(register=False))
-    # 运行进程自己盯着登记，看到 stopped= 就停下 agy、放掉锁、记好结果；到时间还没退的才强行结束
+    # 先全部记上 stopped 再发信号：agy-run.sh 靠它分清是用户要停，还是被 Claude Code 重启带停的
     for k in targets:
         add(k["code"], f"stopped_by={by}\nstopped={now}", home=home)
+    for k in targets:
+        pid = str(k.get("pid") or "").strip()
+        if pid and pid not in seen_pids:
+            seen_pids.add(pid)
+            send(pid, signal.SIGTERM)
     deadline = time.time() + timeout
     while time.time() < deadline and any(activity.running(k.get("pid", "")) for k in targets):
         time.sleep(0.5)
     for k in targets:
         if activity.running(k.get("pid", "")):
-            for p in (k.get("agy_pid"), k.get("pid")):
-                if activity.running(p):
-                    plat.kill_group(p)
+            send(k.get("pid"), signal.SIGKILL)
     time.sleep(0.5)
     for k in targets:
         cur = session.load(_rec_path(k["code"], home))
@@ -175,7 +192,7 @@ def main(argv=None):
     raw = sys.argv[1:] if argv is None else argv
     args = [a.strip().lower() for a in raw if a.strip() and a.strip().lower() != "stop"]
     if not args:
-        print("Usage: agy-stop.exe <id>")
+        print("Usage: agy-stop.sh <id>")
         return 2
     res = stop_run(args[0])
     if not res["ok"]:
@@ -187,5 +204,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    plat.setup()
     sys.exit(main())

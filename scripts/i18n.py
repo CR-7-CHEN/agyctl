@@ -3,7 +3,6 @@
 命令名、参数名、参数值一律保持英文；这里只负责显示层文本与宽字符对齐。
 本模块仅导入纯标准库的 settings.py 以共享设置范围常量，无循环依赖；resolve_lang 直接轻量读取全机 settings 文件中的 AGY_LANG。
 """
-import ctypes
 import os
 import re
 import sys
@@ -1132,19 +1131,19 @@ MESSAGES = {
     ),
     "cli.wait.confirm_step": ("Last step: {step}", "上一步：{step}"),
     "cli.wait.confirm_next": (
-        "Still working: agy-wait.exe {code} · Stalled: agy-stop.exe {code}",
-        "还在干活就运行 agy-wait.exe {code}；卡住了就运行 agy-stop.exe {code}",
+        "Still working: agy-wait.sh {code} · Stalled: agy-stop.sh {code}",
+        "还在干活就运行 agy-wait.sh {code}；卡住了就运行 agy-stop.sh {code}",
     ),
 
-    # 安装脚本 install.cmd / install.py
+    # 安装脚本 install.sh / install.py
     "inst.title": ("选择语言 / Choose language", "选择语言 / Choose language"),
     "inst.lang_hint": ("↑↓ Move   Enter Confirm   Esc Cancel", "↑↓ 选择   回车 确定   Esc 取消"),
     "inst.lang_saved": ("Language set to English.", "界面语言已设为中文。"),
     "inst.lang_bad": ("Invalid --lang value: {val} (use zh or en).", "--lang 参数不对：{val}（只能用 zh 或 en）。"),
-    "inst.bin_linked": ("Installed agyctl to {dest}", "已把 agyctl 装到 {dest}"),
+    "inst.bin_linked": ("Linked agyctl to {dest}", "已把 agyctl 链接到 {dest}"),
     "inst.bin_ok": ("{dest} already ready", "{dest} 已就位"),
     "inst.bin_skip": ("Skipped {dest} (something else exists)", "跳过 {dest}（已有别的文件，未覆盖）"),
-    "inst.path_hint": ("{dir} is not in PATH. Run this in PowerShell, then open a new window: {line}", "{dir} 不在 PATH 里：在 PowerShell 里运行下面这行，再开一个新窗口：{line}"),
+    "inst.path_hint": ("Add {dir} to PATH: {line}", "要把 {dir} 加进 PATH，请在终端配置里加上：{line}"),
     "inst.skill_linked": ("Linked skill to {dest}", "已把技能链接到 {dest}"),
     "inst.skill_ok": ("{dest} already ready", "{dest} 已就位"),
     "inst.skill_skip_host": ("Skipped {dest} (host not installed)", "跳过 {dest}（没装这个宿主）"),
@@ -1167,9 +1166,16 @@ MESSAGES = {
         "Say \"/agy <what you need>\" in a session to start a task.",
         "在会话里说「/agy 你要做的事」开始派活。",
     ),
+    "inst.font_installed": (
+        "Installed bar chart font to {dest} (delete that file to revert)",
+        "已把走势图小字体放到 {dest}（删掉这个文件就还原）",
+    ),
+    "inst.font_ok": ("Bar chart font {dest} already ready", "走势图小字体 {dest} 已就位"),
+    "inst.font_skip_os": ("Skipped bar chart font (macOS only)", "跳过走势图小字体（仅 macOS 需要）"),
+    "inst.font_missing": ("Bar chart font asset not found", "未找到走势图小字体文件，已跳过"),
     "inst.canceled": ("Canceled.", "已取消。"),
 
-    # 只读查询（ask.exe）
+    # 只读查询（ask.sh）
     "st.asking": ("asking", "正在查"),
     "doing.queued_ask": ("queued: waiting for ask slot", "排队：等待查询名额"),
     "conc.ask": ("ask {n}", "查 {n}"),
@@ -1269,14 +1275,12 @@ def detect_system_lang(env=None):
         val = (cur.get(key) or "").strip()
         if val:
             return "zh" if val.lower().startswith("zh") else "en"
-    if env is None and ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04:
-        return "zh"  # Windows 平时不设 LANG，看系统界面语言
     return "en"
 
 
 def _read_saved_lang(home=None, env=None):
     cur = os.environ if env is None else env
-    default_home = os.path.join(cur.get("USERPROFILE") or os.path.expanduser("~"), ".local/state/agy")
+    default_home = os.path.join(cur.get("HOME") or os.path.expanduser("~"), ".local/state/agy")
     base = str(home) if home is not None else (cur.get("AGY_HOME") or default_home)
     path = os.path.join(base, "settings")
     try:
@@ -2195,9 +2199,9 @@ def translate_setting_warning(res, lang=None):
 
 def shorten_home(path):
     """显示路径时把家目录替换成 ~。"""
-    p = str(path or "").replace("\\", "/")
-    home = os.path.expanduser("~").replace("\\", "/").rstrip("/")
-    if home and (p.lower() + "/").startswith(home.lower() + "/"):
+    p = str(path or "")
+    home = (os.environ.get("HOME") or os.path.expanduser("~")).rstrip("/")
+    if home and (p == home or p.startswith(home + "/")):
         return "~" + p[len(home):]
     return p
 
